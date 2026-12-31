@@ -223,6 +223,16 @@ pub struct Open {
     pub agreed: bool,
 }
 
+/// What this block locks in the contract, if it is a Create. An Unlock and a Reclaim
+/// send nothing.
+pub(super) fn locks(block: &ObservedBlock) -> Option<(u128, TokenStandard)> {
+    let shown = json(block)?;
+    let amount = shown["amount"].as_str()?.parse().ok()?;
+    let token = shown["tokenStandard"].as_str().and_then(token_standard)?;
+    let is_call = shown["toAddress"] == encode::address(&PTLC_CONTRACT).as_str();
+    (is_call && amount > 0).then_some((amount, token))
+}
+
 /// The entries of the account of `keys` that are still open, the newest first, as
 /// far as its last 129 blocks made them. So nobody has to know an id. `terms`
 /// are those of the session, if there is a journal.
@@ -238,20 +248,12 @@ pub fn open_entries(
         chain_id: node.frontier_momentum()?.chain_id,
         settled: SETTLED,
     };
-    let contract = encode::address(&PTLC_CONTRACT);
     let own = account.blocks()?;
     let mut open = Vec::new();
     for block in own.iter().rev() {
-        let Some(shown) = json(block) else { continue };
-        let amount = shown["amount"].as_str().and_then(|text| text.parse().ok());
-        let token = shown["tokenStandard"].as_str().and_then(token_standard);
-        let (Some(amount), Some(token)) = (amount, token) else {
+        let Some((amount, token)) = locks(block) else {
             continue;
         };
-        // An Unlock and a Reclaim send nothing.
-        if shown["toAddress"] != contract.as_str() || amount == 0 {
-            continue;
-        }
         if account.is_open(&block.hash, &own)? {
             open.push(Open {
                 id: block.hash,

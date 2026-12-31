@@ -292,8 +292,8 @@
   {
    "id": "RG48 a journaled invitation to unlock delivered while a node is down",
    "file": "src/runtime.rs",
-   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock(now)\n",
-   "new": "            if matches!(body, Body::ShortFunded { .. })\n                && !self.may_invite_unlock(now)\n"
+   "old": "            if is_invitation(&body) && !self.may_invite_unlock(now) {\n",
+   "new": "            if matches!(body, Body::ShortFunded { .. }) && !self.may_invite_unlock(now) {\n"
   },
   {
    "id": "RG49 only a journaled send waits for both nodes",
@@ -340,8 +340,8 @@
   {
    "id": "RG56 a journaled v1a invitation to unlock delivered while his node is down",
    "file": "src/runtime.rs",
-   "old": "            if matches!(body, Body::ShortFunded { .. } | Body::NomFunded { .. })\n                && !self.may_invite_unlock(now)\n",
-   "new": "            if matches!(body, Body::NomFunded { .. })\n                && !self.may_invite_unlock(now)\n"
+   "old": "            if is_invitation(&body) && !self.may_invite_unlock(now) {\n",
+   "new": "            if matches!(body, Body::NomFunded { .. }) && !self.may_invite_unlock(now) {\n"
   },
   {
    "id": "RG57 a bump on a node that is catching up",
@@ -514,8 +514,8 @@
   {
    "id": "RG85 a journaled invitation to unlock delivered again while his node is behind",
    "file": "src/runtime.rs",
-   "old": "                && !self.may_invite_unlock(now)\n            {\n                continue;\n",
-   "new": "                && !self.may_invite_unlock(now)\n                && !failure.ends_with(\"again\")\n            {\n                continue;\n"
+   "old": "            if is_invitation(&body) && !self.may_invite_unlock(now) {\n",
+   "new": "            if is_invitation(&body)\n                && !self.may_invite_unlock(now)\n                && !failure.ends_with(\"again\")\n            {\n"
   },
   {
    "id": "RG86 a dropped block published again as it was",

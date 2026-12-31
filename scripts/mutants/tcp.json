@@ -1,6 +1,6 @@
 {
  "stages": [
-  "--lib -- tcp::",
+  "--lib -- tcp:: call:: outage::a_message",
   "--lib"
  ],
  "mutants": [
@@ -37,15 +37,15 @@
   {
    "id": "T6 envelopes per receive unbounded",
    "file": "src/runtime/tcp.rs",
-   "old": "            if now >= budget || envelopes.len() >= MAX_ENVELOPES {",
+   "old": "            if now >= budget || self.arrived.len() >= MAX_ENVELOPES {",
    "new": "            if now >= budget {"
   },
   {
    "id": "T7 receive without a time budget",
    "left": true,
    "file": "src/runtime/tcp.rs",
-   "old": "            if now >= budget || envelopes.len() >= MAX_ENVELOPES {",
-   "new": "            if envelopes.len() >= MAX_ENVELOPES {"
+   "old": "            if now >= budget || self.arrived.len() >= MAX_ENVELOPES {",
+   "new": "            if self.arrived.len() >= MAX_ENVELOPES {"
   },
   {
    "id": "T8 budget not shared by an address",
@@ -56,20 +56,20 @@
   {
    "id": "T9 room ignored",
    "file": "src/runtime/tcp.rs",
-   "old": "                    envelopes.extend(awaited.into_iter().take(room));",
-   "new": "                    envelopes.extend(awaited.into_iter().take(room.max(MAX_LINES)));"
+   "old": "            if self.arrived.len() >= MAX_ENVELOPES {\n                return false;\n            }\n",
+   "new": ""
   },
   {
    "id": "T10 duplicate lines queued",
    "file": "src/runtime/tcp.rs",
-   "old": "        if !self.outbox.contains(&line) {",
+   "old": "        if !self.outbox.iter().any(|message| message.line == line) {",
    "new": "        if true {"
   },
   {
    "id": "T11 no pause after a failed delivery",
    "file": "src/runtime/tcp.rs",
-   "old": "                self.retry_at = Some(Instant::now() + self.retry_after);",
-   "new": "                self.retry_at = None;"
+   "old": "        self.retry_at = Some(Instant::now() + self.retry_after);\n        let waiting",
+   "new": "        self.retry_at = None;\n        let waiting"
   },
   {
    "id": "T12 a refused connection is read",
@@ -80,14 +80,14 @@
   {
    "id": "T13 outbox cleared on failure",
    "file": "src/runtime/tcp.rs",
-   "old": "            Err(error) => {\n                self.retry_at",
-   "new": "            Err(error) => {\n                self.outbox.clear();\n                self.retry_at"
+   "old": "        self.retry_at = Some(Instant::now() + self.retry_after);\n        let waiting",
+   "new": "        self.outbox.clear();\n        self.retry_at = Some(Instant::now() + self.retry_after);\n        let waiting"
   },
   {
    "id": "T14 junk that counts as messages",
    "file": "src/runtime/tcp.rs",
-   "old": "                            checked.is_ok()\n",
-   "new": "                            true\n"
+   "old": "                checked.is_ok()\n",
+   "new": "                true\n"
   },
   {
    "id": "T15 a boxed transport that is not told what to wait for",
@@ -100,6 +100,264 @@
    "file": "src/runtime.rs",
    "old": "        transport.only(Box::new(move |envelope| {\n            envelope.open(&expected, role.peer()).map(|_| ())\n        }));\n",
    "new": "        let _ = (&mut transport, expected);\n"
+  },
+  {
+   "id": "T17 a call that anybody can make",
+   "file": "src/peer/call.rs",
+   "old": "        if self.caller != line.peer {\n            return Err(EnvelopeError::Sender);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "T18 a call whose signature is not checked",
+   "file": "src/peer/call.rs",
+   "old": "        key.verify_strict(&bytes, &Signature::from_bytes(&self.signature))\n            .map_err(|_| EnvelopeError::Signature)?;\n        Ok(&self.took)",
+   "new": "        let _ = (key, bytes, Signature::from_bytes(&self.signature));\n        Ok(&self.took)"
+  },
+  {
+   "id": "T19 a call of another version",
+   "file": "src/peer/call.rs",
+   "old": "        if self.version != VERSION {\n            return Err(EnvelopeError::Version);\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "T20 a call that does not say for whom it is",
+   "file": "src/peer/call.rs",
+   "old": "    bytes.extend(callee);\n",
+   "new": "    let _ = callee;\n"
+  },
+  {
+   "id": "T21 a call that does not sign what it took",
+   "file": "src/peer/call.rs",
+   "old": "    bytes.extend(took.iter().flat_map(|sequence| sequence.to_be_bytes()));\n",
+   "new": ""
+  },
+  {
+   "id": "T22 half an answer that counts",
+   "file": "src/runtime/tcp.rs",
+   "old": "                Ok(0) => return Some(Err(io::ErrorKind::UnexpectedEof.into())),",
+   "new": "                Ok(0) => return Some(Ok(())),"
+  },
+  {
+   "id": "T23 an answer without a bound",
+   "file": "src/runtime/tcp.rs",
+   "old": "            if self.read.len() > MAX_LINES * (MAX_ENVELOPE + 1) {",
+   "new": "            if false {"
+  },
+  {
+   "id": "T24 no second call after a message has come up",
+   "file": "src/runtime/tcp.rs",
+   "old": "                    if goes.all(|message| calling.gave.contains(&message.sequence)) {",
+   "new": "                    if goes.all(|_| true) {"
+  },
+  {
+   "id": "T25 a new call in each round",
+   "file": "src/runtime/tcp.rs",
+   "old": "                    if goes.all(|message| calling.gave.contains(&message.sequence)) {",
+   "new": "                    if goes.all(|_| false) {"
+  },
+  {
+   "id": "T26 a call that waits for ever",
+   "file": "src/runtime/tcp.rs",
+   "old": "                None if calling.since.elapsed() >= CALL_FOR => self.problems.push(format!(",
+   "new": "                None if false => self.problems.push(format!("
+  },
+  {
+   "id": "T27 a call without a pause after a failure",
+   "file": "src/runtime/tcp.rs",
+   "old": "        if self.is_pausing() {\n            return;\n        }\n        let goes",
+   "new": "        let goes"
+  },
+  {
+   "id": "T28 a caller that does not say what it took",
+   "file": "src/runtime/tcp.rs",
+   "old": "&Call::sign(&self.line, self.took.clone())",
+   "new": "&Call::sign(&self.line, Vec::new())"
+  },
+  {
+   "id": "T29 a call that holds up the round",
+   "file": "src/runtime/tcp.rs",
+   "old": "            stream.set_nonblocking(true)?;\n            Ok(stream)",
+   "new": "            Ok(stream)"
+  },
+  {
+   "id": "T30 a message that stays after its answer",
+   "file": "src/runtime/tcp.rs",
+   "old": "            .retain(|message| !calling.gave.contains(&message.sequence));",
+   "new": "            .retain(|_| true);"
+  },
+  {
+   "id": "T31 all messages gone after an answer",
+   "file": "src/runtime/tcp.rs",
+   "old": "            .retain(|message| !calling.gave.contains(&message.sequence));",
+   "new": "            .retain(|_| false);"
+  },
+  {
+   "id": "T32 what was taken is said for ever",
+   "file": "src/runtime/tcp.rs",
+   "old": "            .retain(|sequence| !calling.took.contains(sequence));",
+   "new": "            .retain(|_| true);"
+  },
+  {
+   "id": "T33 what came is not noted as taken",
+   "file": "src/runtime/tcp.rs",
+   "old": "                self.took.push(envelope.sequence);\n",
+   "new": ""
+  },
+  {
+   "id": "T34 a stranger's call is answered",
+   "file": "src/runtime/tcp.rs",
+   "old": "                self.ignored.get_or_insert((0, why)).0 += 1;\n                return;",
+   "new": "                self.ignored.get_or_insert((0, why)).0 += 1;\n                &[]"
+  },
+  {
+   "id": "T35 what the caller took is kept",
+   "file": "src/runtime/tcp.rs",
+   "old": "            .retain(|message| !took.contains(&message.sequence));",
+   "new": "            .retain(|_| true);"
+  },
+  {
+   "id": "T36 an answer to a socket that does not wait",
+   "file": "src/runtime/tcp.rs",
+   "old": "            stream.set_nonblocking(false)?;\n            let mut stream = Bounded { stream, deadline };",
+   "new": "            stream.set_nonblocking(true)?;\n            let mut stream = Bounded { stream, deadline };"
+  },
+  {
+   "id": "T37 an answer without its last line",
+   "file": "src/runtime/tcp.rs",
+   "old": "            stream.write_all(ANSWERED)\n",
+   "new": "            stream.flush()\n"
+  },
+  {
+   "id": "T38 an answer that takes the whole round",
+   "file": "src/runtime/tcp.rs",
+   "old": "budget.min(now + CONNECTION_BUDGET)",
+   "new": "budget"
+  },
+  {
+   "id": "T39 a quiet peer is noted at once",
+   "file": "src/runtime/tcp.rs",
+   "old": "        if since.elapsed() >= QUIET_AFTER {",
+   "new": "        if true {"
+  },
+  {
+   "id": "T40 a quiet peer is not noted",
+   "file": "src/runtime/tcp.rs",
+   "old": "        if since.elapsed() >= QUIET_AFTER {",
+   "new": "        if false {"
+  },
+  {
+   "id": "T41 a call does not end the quiet",
+   "file": "src/runtime/tcp.rs",
+   "old": "        self.quiet_since = None;\n        let _ = (|| {",
+   "new": "        let _ = (|| {"
+  },
+  {
+   "id": "T42 a message that cannot be taken back",
+   "file": "src/runtime/tcp.rs",
+   "old": "        self.outbox.retain(|message| message.sequence != sequence);",
+   "new": "        let _ = sequence;"
+  },
+  {
+   "id": "T43 no moment for the last message",
+   "file": "src/runtime/tcp.rs",
+   "old": "        let until = Instant::now() + FINISH_FOR;",
+   "new": "        let until = Instant::now();"
+  },
+  {
+   "id": "T44 a party that is done and never ends",
+   "file": "src/runtime/tcp.rs",
+   "old": "        while !self.outbox.is_empty() && Instant::now() < until {",
+   "new": "        while Instant::now() < until {"
+  },
+  {
+   "id": "T45 a boxed transport without an exchange",
+   "file": "src/runtime/mailbox.rs",
+   "old": "        (**self).exchange()\n",
+   "new": "        Ok(())\n"
+  },
+  {
+   "id": "T46 a boxed transport that hides what waits",
+   "file": "src/runtime/mailbox.rs",
+   "old": "        (**self).undelivered()\n",
+   "new": "        Vec::new()\n"
+  },
+  {
+   "id": "T47 a boxed transport that takes nothing back",
+   "file": "src/runtime/mailbox.rs",
+   "old": "        (**self).take_back(sequence);\n",
+   "new": "        let _ = sequence;\n"
+  },
+  {
+   "id": "T48 a boxed transport without an end",
+   "file": "src/runtime/mailbox.rs",
+   "old": "        (**self).finish();\n",
+   "new": ""
+  },
+  {
+   "id": "T49 a round without an exchange",
+   "file": "src/runtime.rs",
+   "old": "        self.deliver_again(now);\n        self.exchange(now);\n",
+   "new": "        self.deliver_again(now);\n"
+  },
+  {
+   "id": "T50 an invitation that goes out without a node, in an exchange",
+   "file": "src/runtime.rs",
+   "old": "        self.hold_back(now);\n        let exchanged",
+   "new": "        let exchanged"
+  },
+  {
+   "id": "T51 an invitation that goes out without a node, as it is received",
+   "file": "src/runtime.rs",
+   "old": "        self.hold_back(now);\n        let received",
+   "new": "        let received"
+  },
+  {
+   "id": "T52 an invitation that waits is not asked about",
+   "file": "src/runtime.rs",
+   "old": "            && (done || !self.may_invite_unlock(now))\n",
+   "new": "            && done\n"
+  },
+  {
+   "id": "T53 copies that take up the room",
+   "file": "src/runtime/tcp.rs",
+   "old": "            if self.arrived.contains(&envelope) {\n                continue;\n            }\n",
+   "new": ""
+  },
+  {
+   "id": "T54 an answer although a message found no room",
+   "file": "src/runtime/tcp.rs",
+   "old": "                    if self.take(given.envelopes)\n                        && let Some((call, stream)) = given.call\n",
+   "new": "                    if (self.take(given.envelopes) || true)\n                        && let Some((call, stream)) = given.call\n"
+  },
+  {
+   "id": "T55 a last call that waits for the pause",
+   "file": "src/runtime/tcp.rs",
+   "old": "        self.retry_at = None;\n        self.retry_after = self.retry_after.min(Duration::from_secs(1));\n",
+   "new": ""
+  },
+  {
+   "id": "T56 an invitation that waits for the minute",
+   "file": "src/runtime.rs",
+   "old": "        if self.invites_later && !done && self.may_invite_unlock(now) {",
+   "new": "        if false {"
+  },
+  {
+   "id": "T57 an invitation that is held although it is out",
+   "file": "src/runtime.rs",
+   "old": "            self.invited |= !waits;\n",
+   "new": "            let _ = waits;\n"
+  },
+  {
+   "id": "T58 a copy that is not said to be taken",
+   "file": "src/runtime/tcp.rs",
+   "old": "        self.take(envelopes.clone());\n        // Also a copy of one that this party has not asked for yet.\n        for envelope in envelopes {\n            if self.arrived.contains(&envelope)",
+   "new": "        let came = self.arrived.len();\n        self.take(envelopes.clone());\n        // Also a copy of one that this party has not asked for yet.\n        for envelope in envelopes {\n            if self.arrived[came..].contains(&envelope)"
+  },
+  {
+   "id": "T59 a journaled invitation that a failed message before it hides",
+   "file": "src/runtime.rs",
+   "old": "        runtime.invites_later = runtime.invitation().is_some();\n",
+   "new": ""
   }
  ]
 }

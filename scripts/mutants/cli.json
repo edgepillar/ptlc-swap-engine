@@ -246,8 +246,8 @@
   {
    "id": "C41 Bob told his own time, which is later than hers",
    "file": "src/bin/ptlc-swap/words.rs",
-   "old": "let begin = terms.alice_fund_deadline();",
-   "new": "let begin = terms.bob_fund_deadline();"
+   "old": "    // She gives up then, unless she has his answer, and his `run` sends that.\n    let begin = terms.alice_fund_deadline();",
+   "new": "    // She gives up then, unless she has his answer, and his `run` sends that.\n    let begin = terms.bob_fund_deadline();"
   },
   {
    "id": "C42 a late Offer taken without a lock",

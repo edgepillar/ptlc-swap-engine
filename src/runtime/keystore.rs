@@ -35,6 +35,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{
     files::open_directory,
     nom::{Address, block::Account},
+    peer::call::Line,
     session::{
         Role,
         agreement::BitcoinNetwork,
@@ -675,6 +676,14 @@ impl Keystore {
 
     pub fn identity(&self) -> &ed25519_dalek::SigningKey {
         &self.identity
+    }
+
+    /// The line with the peer that has this identity.
+    pub fn line(&self, peer: [u8; 32]) -> Line {
+        Line {
+            own: self.identity.clone(),
+            peer,
+        }
     }
 
     /// The key on the card from which the lock of this role's v1a entry is made.

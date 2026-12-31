@@ -542,8 +542,8 @@
   {
    "id": "RY92 a Reclaim shown as something locked",
    "file": "src/runtime/reclaim.rs",
-   "old": "shown[\"toAddress\"] != contract.as_str() || amount == 0",
-   "new": "shown[\"toAddress\"] != contract.as_str()"
+   "old": "    (is_call && amount > 0).then_some((amount, token))",
+   "new": "    is_call.then_some((amount, token))"
   },
   {
    "id": "RY93 nothing to have once the entry has left the contract",
@@ -572,8 +572,8 @@
   {
    "id": "RY97 a lock of Bob found under any agreement",
    "file": "src/runtime/adopt.rs",
-   "old": "        if is_own_lock(terms, keys, block)? {\n            return Ok(Some",
-   "new": "        if true {\n            return Ok(Some"
+   "old": "        if is_own_lock(terms, keys, block)? {\n            return match later {",
+   "new": "        if locks(block).is_some() {\n            return match later {"
   },
   {
    "id": "RY98 a lock that waits for its momentum shown as nothing",
@@ -598,6 +598,18 @@
    "file": "src/runtime/reclaim.rs",
    "old": "                    Some(terms) => adopt::is_own_lock(terms, keys, block)?,",
    "new": "                    Some(_) => true,"
+  },
+  {
+   "id": "RY102 a later lock that is not told",
+   "file": "src/runtime/adopt.rs",
+   "old": "                Some((other, at)) => Err(AdoptError::Earlier(block.hash, other, at)),",
+   "new": "                Some(_) => Ok(Some(block.hash)),"
+  },
+  {
+   "id": "RY103 a payment elsewhere taken for a lock",
+   "file": "src/runtime/reclaim.rs",
+   "old": "    (is_call && amount > 0).then_some((amount, token))",
+   "new": "    (amount > 0).then_some((amount, token))"
   }
  ]
 }

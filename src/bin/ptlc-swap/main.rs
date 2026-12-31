@@ -45,9 +45,10 @@
 //! the DER encoding of the one certificate the node may present.
 //! `--also-rpc-pin` has one for each `https://` URL in `--also-rpc`, in order.
 //!
-//! TRANSPORT is `--mailbox M` for a directory mailbox on one host, or
-//! `--listen HOST:PORT --peer-address HOST:PORT [--accept-from IP,...]` for
-//! TCP. With `--accept-from`, only connections from those addresses are read.
+//! TRANSPORT is `--mailbox M` for a directory mailbox on one host, or for TCP
+//! `--listen HOST:PORT [--accept-from IP,...]`, `--peer-address HOST:PORT` or
+//! both. One party that listens is enough, if the other has its address. With
+//! `--accept-from`, only connections from those addresses are read.
 //!
 //! Each session lives in its own private directory with its keystore and
 //! journal. Synthetic keys and local development networks only.
@@ -67,6 +68,7 @@ use std::{
     collections::BTreeMap,
     env, fs,
     io::{ErrorKind, Write},
+    net::TcpListener,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -83,7 +85,10 @@ use ptlc_swap_engine::{
         block::{Account, Position, Template, USER_SEND},
         client::NomClient,
     },
-    peer::envelope::{Envelope, EnvelopeError},
+    peer::{
+        call::Line,
+        envelope::{Envelope, EnvelopeError},
+    },
     runtime::{
         self as runtime, AbortAfter, Runtime, RuntimeError,
         adopt::{self, AdoptError, adopt},
@@ -108,7 +113,7 @@ use ptlc_swap_engine::{
         expectation::{Expectation, Mismatch},
         journal::{JournalError, SessionJournal},
         message::Body,
-        status::{LOSS, report, utc},
+        status::{LOSS, away, report, utc},
     },
     text::one_line,
 };
@@ -761,13 +766,16 @@ fn offered(options: &Options, keys: &Keystore, locked: bool) -> Result<Terms, Fa
     }
     // Alice writes the agreement; Bob's own limits decide whether he takes it.
     let limits: Expectation = read_json(&options.path("expect")?)?;
-    let mut mailbox = transport(options, Role::Bob)?;
+    let mut mailbox = transport(options, Role::Bob, keys.line(alice.identity))?;
     let cards = (alice.clone(), bob.clone());
     mailbox.only(Box::new(move |envelope| offers_to(envelope, &cards)));
     let wait = options.seconds("wait", 120)?;
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(wait))
         .ok_or("--wait is too large")?;
+    // What it prints on its output is the agreement.
+    let mut log = Log::new(Role::Bob);
+    let mut problem = String::new();
     loop {
         for envelope in mailbox.receive().map_err(|error| fail("mailbox", error))? {
             // The mailbox gives what it finds.
@@ -792,11 +800,21 @@ fn offered(options: &Options, keys: &Keystore, locked: bool) -> Result<Terms, Fa
             })?;
             return Ok(terms.clone());
         }
+        let mut say = |what: &str| {
+            if let Some(line) = log.line(what, unix_now()) {
+                show(&mut std::io::stderr(), &line);
+            }
+        };
+        say("waiting for Alice's offer");
+        for newest in mailbox.take_problems() {
+            say(&newest);
+            problem = format!(". The last problem was: {newest}");
+        }
         if Instant::now() > deadline {
             return Err(format!(
                 "no offer for these cards arrived in {wait} s. Alice's `run` has to be going, with \
-                 the same mailbox, or with this address as its --peer-address. And both cards have \
-                 to be those of her offer"
+                 the same mailbox, or at the other end of --peer-address, or with this address as \
+                 its own --peer-address. And both cards have to be those of her offer{problem}"
             ));
         }
         sleep(Duration::from_secs(1));
@@ -925,18 +943,23 @@ fn write_deal(options: &Options, role: Role) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The directory mailbox from `--mailbox`, or TCP from `--listen` and
-/// `--peer-address`.
-fn transport(options: &Options, role: Role) -> Result<Box<dyn Transport>, Failure> {
+/// The directory mailbox from `--mailbox`, or TCP from `--listen`,
+/// `--peer-address` or both.
+fn transport(options: &Options, role: Role, line: Line) -> Result<Box<dyn Transport>, Failure> {
     if let Some(root) = options.0.get("mailbox") {
         let mailbox =
             Mailbox::open(Path::new(root), role).map_err(|error| fail("mailbox", error))?;
         return Ok(Box::new(mailbox));
     }
-    if !options.0.contains_key("listen") {
-        return Err("give --mailbox, or --listen and --peer-address".into());
+    let (listen, address) = (options.0.get("listen"), options.0.get("peer-address"));
+    if listen.is_none() && address.is_none() {
+        return Err("give --mailbox, --listen, --peer-address, or the last two".into());
     }
-    let mut tcp = TcpTransport::bind(options.get("listen")?, options.get("peer-address")?)
+    let listener = listen
+        .map(TcpListener::bind)
+        .transpose()
+        .map_err(|error| fail("listen", error))?;
+    let mut tcp = TcpTransport::new(listener, address.map(String::as_str), line)
         .map_err(|error| fail("listen", error))?;
     if let Some(list) = options.0.get("accept-from") {
         let addresses = list
@@ -1053,15 +1076,12 @@ fn recheck(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let nom = nom_client(options)?;
     let bitcoin = bitcoin_client(options)?;
-    let report = runtime::recheck(&directory, &nom, bitcoin.as_ref()).map_err(|error| {
-        if matches!(error, RuntimeError::Network) && bitcoin.is_none() {
-            "the NoM node is on another chain than the agreement names, or this is a v1b \
-             session, which also needs --bitcoin-rpc and --bitcoin-cookie"
-                .to_owned()
-        } else {
-            error.to_string()
-        }
-    })?;
+    let view = SessionJournal::view(&directory).map_err(|error| unreadable(&directory, error))?;
+    if matches!(view.session.terms(), Terms::V1b(_)) && bitcoin.is_none() {
+        return Err(WITHOUT_BITCOIN.into());
+    }
+    let report =
+        runtime::recheck(&directory, &nom, bitcoin.as_ref()).map_err(|error| error.to_string())?;
     for line in &report.lost {
         println!("lost: {line}");
     }
@@ -1075,7 +1095,6 @@ fn recheck(options: &Options) -> Result<(), Failure> {
         "{} noted blocks and momentums are still in the chains",
         report.held
     );
-    let view = SessionJournal::view(&directory).map_err(|error| unreadable(&directory, error))?;
     if !view.session.summary().done {
         println!("the swap is not over yet, and `run` may still note more: check again after it");
     }
@@ -1233,7 +1252,8 @@ fn run(options: &Options) -> Result<(), Failure> {
     let keys = open_keys(options, &directory)?;
     let role = journal.session().role();
     let client = nom_client(options)?;
-    let mailbox = transport(options, role)?;
+    let peer = journal.session().terms().party(role.peer()).identity;
+    let mailbox = transport(options, role, keys.line(peer))?;
     let poll = Duration::from_secs(options.seconds("poll", 2)?);
     // By default, run until the session is finished: stopping earlier can
     // leave an answer or a refund with a deadline unsent.
@@ -1248,7 +1268,7 @@ fn run(options: &Options) -> Result<(), Failure> {
     let terms = journal.session().terms();
     if matches!(terms, Terms::V1b(_)) {
         if !options.0.contains_key("bitcoin-rpc") {
-            return Err("a v1b session also needs --bitcoin-rpc and --bitcoin-cookie".into());
+            return Err(WITHOUT_BITCOIN.into());
         }
         let funds = role == Role::Alice && journal.session().bitcoin_funding().is_none();
         if funds && !options.0.contains_key("bitcoin-wallet") {
@@ -1334,6 +1354,13 @@ fn run(options: &Options) -> Result<(), Failure> {
                     last = state;
                 }
                 if progress.finished() {
+                    if runtime.has_messages_left() {
+                        log.say(
+                            "the peer may not have the last of our messages yet: this waits for \
+                             that for up to 30 s, and you may stop it",
+                        );
+                        runtime.finish();
+                    }
                     return ended(progress.loss);
                 }
             }
@@ -1395,6 +1422,8 @@ fn what_is_next(directory: &Path, now: i64) -> String {
         false => times.join(". "),
     }
 }
+
+const WITHOUT_BITCOIN: &str = "a v1b session also needs --bitcoin-rpc and --bitcoin-cookie";
 
 /// What `run` ends with. A loss is a failure, also for whoever reads only the
 /// exit status.
@@ -1549,7 +1578,7 @@ fn adopt_lock(options: &Options) -> Result<(), Failure> {
         None => {
             return Err(format!(
                 "{} has no journal. If it is a copy with the keys alone, give what `accept` had \
-                 too: --peer, --expect, and --mailbox or --listen and --peer-address",
+                 too: --peer, --expect, and --mailbox, --listen or --peer-address",
                 directory.display()
             ));
         }
@@ -1558,7 +1587,11 @@ fn adopt_lock(options: &Options) -> Result<(), Failure> {
         .as_ref()
         .and_then(|journal| journal.session().own_entry());
     let wait = Duration::from_secs(options.seconds("wait", ADOPT_FOR)?);
-    let entry = his_lock(&terms, &keys, &node, (named, known), wait)?;
+    // Before anything is looked up: also if that fails, he has to see which copy
+    // this is.
+    println!("{}", words::recalled(&terms, Role::Bob));
+    let (entry, made) = his_lock(&terms, &keys, &node, (named, known), wait)?;
+    let has_journal = journal.is_some();
     let mut journal = match journal {
         Some(journal) => journal,
         // Only now: without his lock, a session could lock again.
@@ -1567,17 +1600,27 @@ fn adopt_lock(options: &Options) -> Result<(), Failure> {
     };
     adopt(&mut journal, &keys, &node, &entry, unix_now()).map_err(|error| error.to_string())?;
     println!(
-        "The session knows your lock {} as its own now. Start `run` at once: the peer's Unlock may \
-         be out, and the answer has a deadline. If the newest directory turns up after all, never \
-         start `run` from it again.",
-        hex(&entry)
+        "Your lock {} is from {} ({}). The session knows it as its own now.",
+        hex(&entry),
+        utc(made),
+        away(made, unix_now())
     );
     // In v1b, the entry does not say which bitcoin it is for.
     println!(
-        "This is agreement {}. If `accept` had printed another number the first time, Alice has sent \
-         another offer since, and `run` may be unable to answer her. Start it all the same: it \
-         takes yours back if nobody else does.",
-        hex(&terms.digest())
+        "{}",
+        match has_journal {
+            true =>
+                "If this is not the swap that you have lost, or `accept` had printed another \
+                 number, this is the copy of another swap: leave it, and take the right one.",
+            false =>
+                "If `accept` had printed another number the first time, Alice has sent another \
+                 offer since, and `run` may be unable to answer her. Start it all the same: it \
+                 takes yours back if nobody else does.",
+        }
+    );
+    println!(
+        "Otherwise start `run` at once: the peer's Unlock may be out, and the answer has a \
+         deadline. If the newest directory turns up after all, never start `run` from it again."
     );
     Ok(())
 }
@@ -1590,7 +1633,7 @@ fn his_lock(
     node: &NomClient,
     (named, known): (Option<[u8; 32]>, Option<[u8; 32]>),
     wait: Duration,
-) -> Result<[u8; 32], Failure> {
+) -> Result<([u8; 32], i64), Failure> {
     let started = Instant::now();
     let mut last = String::new();
     loop {
@@ -1602,11 +1645,14 @@ fn his_lock(
             let Some(entry) = found else { return Ok(None) };
             match known == Some(entry) {
                 true => Err(AdoptError::Known),
-                false => adopt::examine(terms, keys, node, &entry).map(|_| Some(entry)),
+                false => {
+                    let (_, made, _) = adopt::examine(terms, keys, node, &entry)?;
+                    Ok(Some((entry, made)))
+                }
             }
         });
         let error = match taken {
-            Ok(Some(entry)) => return Ok(entry),
+            Ok(Some(found)) => return Ok(found),
             Ok(None) => return Err(NO_LOCK.to_owned()),
             Err(error) => error,
         };
@@ -2043,6 +2089,7 @@ fn main() -> ExitCode {
         {
             return Err("--mailbox goes without --listen, --peer-address and --accept-from".into());
         }
+        options.requires("accept-from", "listen")?;
         match command.as_str() {
             "keygen" => keygen(&options),
             "card" => card(&options),
@@ -3097,6 +3144,11 @@ mod tests {
             let number = kept.as_object_mut().unwrap().remove("agreement");
             assert_eq!(number, Some(digest.clone().into()));
             assert_eq!(kept, serde_json::to_value(&terms).unwrap());
+            // A copy found later tells the same swap.
+            assert_eq!(
+                words::recalled(&terms, role),
+                format!("This is agreement {digest}. {deal}")
+            );
             let session = Session::new(role, terms).unwrap();
             let words = words::begun(&session, now);
             let lines: Vec<&str> = words.lines().collect();
@@ -3531,24 +3583,37 @@ mod tests {
         }
     }
 
+    /// Whether these options give Bob a transport.
+    fn over(words: &[&str]) -> Result<(), Failure> {
+        let line = Line {
+            own: ed25519_dalek::SigningKey::from_bytes(&[2; 32]),
+            peer: [1; 32],
+        };
+        transport(&options(words), Role::Bob, line).map(|_| ())
+    }
+
+    /// One address is enough for TCP, whoever has it, and there may be two.
+    #[test]
+    fn one_party_that_can_be_reached_is_enough() {
+        let (listen, peer) = (
+            ["--listen", "127.0.0.1:0"],
+            ["--peer-address", "127.0.0.1:9"],
+        );
+        assert_eq!(over(&listen), Ok(()));
+        assert_eq!(over(&peer), Ok(()));
+        assert_eq!(over(&[listen, peer].concat()), Ok(()));
+        let without = "give --mailbox, --listen, --peer-address, or the last two";
+        assert_eq!(over(&[]), Err(without.into()));
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = taken.local_addr().unwrap().to_string();
+        assert!(over(&["--listen", &taken]).is_err_and(|error| error.starts_with("listen: ")));
+    }
+
     /// The TCP allow list takes the peer's own addresses only: no connection
     /// comes from an unspecified or a multicast address.
     #[test]
     fn the_allow_list_takes_only_a_peer_s_own_addresses() {
-        let with = |list: &str| {
-            transport(
-                &options(&[
-                    "--listen",
-                    "127.0.0.1:0",
-                    "--peer-address",
-                    "127.0.0.1:9",
-                    "--accept-from",
-                    list,
-                ]),
-                Role::Bob,
-            )
-            .map(|_| ())
-        };
+        let with = |list: &str| over(&["--listen", "127.0.0.1:0", "--accept-from", list]);
         assert_eq!(with("127.0.0.1, ::1"), Ok(()));
         for list in [
             "0.0.0.0",

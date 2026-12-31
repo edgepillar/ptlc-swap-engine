@@ -17,7 +17,8 @@
 #
 # DEMO_TRANSPORT=tcp runs the parties over TCP on two free loopback ports,
 # each accepting connections only from the loopback address, instead of the
-# directory mailbox.
+# directory mailbox. With DEMO_TRANSPORT=call, only Alice listens, and Bob
+# connects to her, as when nobody can connect to him.
 #
 # Synthetic devnet keys only. Never point it at mainnet.
 set -eu
@@ -170,6 +171,13 @@ for _ in range(2):
     ALICE_LINK="--listen 127.0.0.1:$1 --peer-address 127.0.0.1:$2 --accept-from 127.0.0.1"
     BOB_LINK="--listen 127.0.0.1:$2 --peer-address 127.0.0.1:$1 --accept-from 127.0.0.1"
     say "using TCP on ports $1 (Alice) and $2 (Bob)"
+    ;;
+  call)
+    PORT="$(python3 -c 'import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    ALICE_LINK="--listen 127.0.0.1:$PORT --accept-from 127.0.0.1"
+    BOB_LINK="--peer-address 127.0.0.1:$PORT"
+    say "using TCP on port $PORT, where Alice listens and Bob calls"
     ;;
   *) echo "unknown DEMO_TRANSPORT ${DEMO_TRANSPORT}" >&2; exit 2 ;;
 esac

@@ -39,10 +39,10 @@ fn bitcoin(sat: u64) -> String {
     format!("{} BTC", decimal(sat.into()))
 }
 
-/// What `offer` and `accept` say of the session that they began at `now`.
-pub fn begun(session: &Session, now: i64) -> String {
-    let (terms, role) = (session.terms(), session.role());
-    let (give, get, back) = match (&terms, role) {
+/// What `role` gives and gets under `terms`, and from when on its own comes
+/// back if the peer stops.
+fn deal(terms: &Terms, role: Role) -> (String, String, i64) {
+    match (terms, role) {
         (Terms::V1a(swap), role) => {
             let leg = |leg| tokens(swap.leg(leg).amount, &swap.leg(leg).token);
             let (own, peers) = match role {
@@ -68,7 +68,21 @@ pub fn begun(session: &Session, now: i64) -> String {
             ),
             swap.reclaim_from(),
         ),
-    };
+    }
+}
+
+/// What tells the swap of `terms` from another one, for a person who has only a
+/// copy left.
+pub fn recalled(terms: &Terms, role: Role) -> String {
+    let (give, get, _) = deal(terms, role);
+    let number = hex(&terms.digest());
+    format!("This is agreement {number}. You give {give}. You get {get}.")
+}
+
+/// What `offer` and `accept` say of the session that they began at `now`.
+pub fn begun(session: &Session, now: i64) -> String {
+    let (terms, role) = (session.terms(), session.role());
+    let (give, get, back) = deal(&terms, role);
     // She gives up then, unless she has his answer, and his `run` sends that.
     let begin = terms.alice_fund_deadline();
     let time = |at| format!("{} ({})", utc(at), away(at, now));
@@ -78,8 +92,8 @@ You give {give}. You get {get}.
 If the peer stops after you have locked yours, it comes back from {} on, while `run` goes on.
 This is agreement {}.
 
-1. Copy this directory to another disk now, and keep the copy as secret as this one. It has the \
-keys. If you lose the directory without such a copy, you can lose what you lock.
+1. Copy this directory to another disk now, under a new name, and keep the copy as secret as this \
+one. It has the keys. If you lose the directory without such a copy, you can lose what you lock.
 2. Then start `run` at once. If it has not started before {}, the swap does not take place.\n",
         time(back),
         hex(&session.digest()),

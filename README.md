@@ -44,7 +44,7 @@ A demo takes about three minutes, and longer the first time, when it builds the 
 - **It follows reorganizations.** Nothing counts before it has the agreed depth. When a reorganization drops a send, the party brings it back.
 - **It gets its sends confirmed.** It pays with fused plasma or proof of work, pays more when momentums are full, can give its blocks to several nodes, and can bump a slow Bitcoin claim or refund.
 - **It commits no funds while something is wrong,** such as a node that is behind, plasma that is too expensive, or a reorganization deeper than agreed. Alice also sees first that her blocks get into the chain, before she locks bitcoin and before she shows `t`.
-- **It runs where the parties are.** They exchange signed messages through a shared directory or over TCP. A build with the `tls` feature reaches remote nodes over TLS 1.3, and trusts one pinned certificate.
+- **It runs where the parties are.** They exchange signed messages through a shared directory or over TCP, for which one of them needs an address. A build with the `tls` feature reaches remote nodes over TLS 1.3, and trusts one pinned certificate.
 
 ## How it is tested
 

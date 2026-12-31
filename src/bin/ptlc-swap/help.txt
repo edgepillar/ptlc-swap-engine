@@ -89,8 +89,12 @@ PACE, for terms and limits: how long a step may take
 TRANSPORT, one of
 
   --mailbox M              A directory that both parties use.
-  --listen HOST:PORT --peer-address HOST:PORT [--accept-from IP,...]
-                           TCP, from the given addresses only if there are any.
+  --listen HOST:PORT [--accept-from IP,...]
+                           TCP: the peer connects here, from the given addresses
+                           only if there are any.
+  --peer-address HOST:PORT TCP: the peer listens there. If one party can be
+                           reached, that is enough: it takes --listen, and the
+                           other one --peer-address.
 
 OPTIONS of run
 

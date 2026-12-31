@@ -18,7 +18,10 @@ use crate::{
         abi::{self, PointType},
         encode::hex,
     },
-    peer::envelope::Envelope,
+    peer::{
+        call::{Call, Line},
+        envelope::Envelope,
+    },
     session::{
         Event, Session,
         agreement::BitcoinAgreement,
@@ -623,6 +626,19 @@ fn refused_envelopes() -> Vec<Value> {
     out
 }
 
+/// The line of `role` with the other party.
+fn line(role: Role) -> Line {
+    Line {
+        own: identity(role),
+        peer: identity(role.peer()).verifying_key().to_bytes(),
+    }
+}
+
+fn calls() -> Vec<Value> {
+    let call = |from, took| json!({"from": party(from), "call": Call::sign(&line(from), took)});
+    vec![call(Role::Bob, vec![]), call(Role::Alice, vec![0, 258])]
+}
+
 /// The same signature with the group's order added to its scalar.
 fn unreduced(signature: &str) -> String {
     const ORDER: [u8; 32] = [
@@ -650,6 +666,7 @@ fn the_protocol_s_examples_are_what_the_engine_makes() {
         "accepted_agreements": accepted_agreements(),
         "refused_agreements": refused_agreements(),
         "refused_envelopes": refused_envelopes(),
+        "calls": calls(),
     });
     let text = serde_json::to_string_pretty(&made).unwrap() + "\n";
     if env::var_os("PTLC_WRITE_VECTORS").is_some() {
@@ -681,6 +698,12 @@ fn the_engine_takes_the_protocol_s_examples_and_no_others() {
             let body = envelope.open(&terms, role(&message["from"])).unwrap();
             assert_eq!(message["encoding"], hex(&body.canonical()));
         }
+    }
+    for case in examples["calls"].as_array().unwrap() {
+        let call: Call = serde_json::from_value(case["call"].clone()).unwrap();
+        let took: Vec<u64> = serde_json::from_value(case["call"]["took"].clone()).unwrap();
+        let to = role(&case["from"]).peer();
+        assert_eq!(call.open(&line(to)), Ok(&took[..]));
     }
     let changed = |case: &Value| {
         let mut changed = swap(case["profile"].as_str().unwrap())["agreement"].clone();

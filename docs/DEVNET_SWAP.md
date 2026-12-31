@@ -4,6 +4,7 @@ This guide takes two people, Alice and Bob, through a swap with `ptlc-swap`. Eac
 
 - **NoM for NoM** (the profile v1a), for example 2 ZNN for 30 QSR: steps 1 to 7.
 - **NoM for bitcoin** (v1b), for example 25 QSR for 0.002 BTC: the same steps, with what [Swaps for bitcoin](#swaps-for-bitcoin) adds.
+- **Each at their own machine:** the same steps, with what [On two machines](#on-two-machines) changes.
 
 If something has gone wrong already, go to [When something goes wrong](#when-something-goes-wrong). It begins with what cannot wait.
 
@@ -37,6 +38,19 @@ Alice locks first, then Bob. Then Alice takes Bob's, which shows `t`, and Bob ta
 
 On signet, Alice's bitcoin comes back about an hour later than that, since the chain's own clock runs behind. A shorter `--start-within` makes all of them shorter by as much.
 
+## Before you begin
+
+Both build the same version of the engine, with Rust 1.90 or later. `git log -1` says which one you have:
+
+```sh
+git clone https://github.com/edgepillar/ptlc-swap-engine $HOME/ptlc-swap-engine
+cd $HOME/ptlc-swap-engine && git log -1 --format=%H
+cargo build --release --locked
+export PATH="$HOME/ptlc-swap-engine/target/release:$PATH"
+```
+
+In each new terminal, set `PATH` again.
+
 ## 1. Agree
 
 Agree on these before anybody runs a command. Both of you type the same numbers.
@@ -47,11 +61,9 @@ Agree on these before anybody runs a command. Both of you type the same numbers.
 - **With bitcoin,** also `--fee-sat`: what Bob's claim pays to the miners, out of the bitcoin that he gets. If Alice takes hers back instead, that pays the same. The default is 1,000.
 - **On any network but your own,** also `--confirmations`, and with bitcoin `--bitcoin-confirmations`: see [Choosing the options](#choosing-the-options).
 
-Both need the same version of the engine.
-
 ## 2. Start a devnet
 
-Go on with step 3 if one runs already. The scripts are go-zenon's own. They need Docker, and with Colima the checkout has to lie under your home directory:
+Go on with step 3 if one runs already, also if it runs [on the other's machine](#on-two-machines). The scripts are go-zenon's own. They need Docker, and with Colima the checkout has to lie under your home directory:
 
 ```sh
 git clone --branch dev https://github.com/zenon-network/go-zenon $HOME/go-zenon
@@ -64,7 +76,7 @@ Its node answers at `http://127.0.0.1:35997`, and this guide uses that address. 
 
 ## 3. Make the keys
 
-Begin in a new folder, and stay in it. The commands below write files that you may need later, and a second swap in the same folder would overwrite them:
+Begin in a new folder for each swap, and stay in it. The commands below write files that you may need later, and a second swap in the same folder would overwrite them:
 
 ```sh
 umask 077
@@ -118,38 +130,53 @@ You send each other messages through a directory that both can write to, here `m
 ptlc-swap offer --dir alice --peer bob.card --terms terms.json > alice.agreement
 ```
 
-It says in words what you give, what you get, and when yours comes back if the other stops. **Read that. Nothing is locked until you start `run`.** If a sum or a time is wrong, do not start it: begin again at step 3, with a new directory. Otherwise copy the directory to another disk, and start:
+It says in words what you give, what you get, and when yours comes back if the other stops. **Read that. Nothing is locked until you start `run`.** If a sum or a time is wrong, do not start it: begin again at step 3, with a new directory. Otherwise copy the directory to another disk, with the files of the swap beside it. Give each swap its own name:
 
 ```sh
-cp -Rp alice /path/on/another/disk/alice-copy
+COPY=/path/on/another/disk/swap-1-alice
+if [ -e "$COPY" ]; then echo "STOP: this name is taken. Set COPY to another one, and do this again"
+else cp -Rp alice "$COPY" && mkdir "$COPY-files" && cp terms.json *.card alice.agreement "$COPY-files" && echo copied
+fi
+```
+
+Once it has said `copied`, start:
+
+```sh
 nohup ptlc-swap run --dir alice --rpc http://127.0.0.1:35997 --mailbox mail >> alice.log 2>&1 &
 echo $! > alice.pid
 ```
 
-Then Bob does the same. `accept` waits for Alice's offer, so her `run` has to be going:
+Now she tells Bob, and he does the same. `accept` waits up to two minutes for her offer, so her `run` has to be going. If it ends without one, nothing has begun: say so to Alice, and run it again with the same directory.
 
 ```sh
 ptlc-swap accept --dir bob --peer alice.card --expect bob.limits --mailbox mail > bob.agreement
-cp -Rp bob /path/on/another/disk/bob-copy
+```
+
+Only then:
+
+```sh
+COPY=/path/on/another/disk/swap-1-bob
+if [ -e "$COPY" ]; then echo "STOP: this name is taken. Set COPY to another one, and do this again"
+else cp -Rp bob "$COPY" && mkdir "$COPY-files" && cp bob.limits *.card bob.agreement "$COPY-files" && echo copied
+fi
+```
+
+And once it has said `copied`:
+
+```sh
 nohup ptlc-swap run --dir bob --rpc http://127.0.0.1:35997 --mailbox mail >> bob.log 2>&1 &
 echo $! > bob.pid
 ```
 
 **The copy is for one case only:** that you lose the directory.
 
+- **It needs a name of its own.** `cp` puts a copy into a folder that exists already, and what you find there in an emergency is the older swap.
 - **It has to be from after `offer` or `accept`.** One from right after `keygen` has the keys and not the agreement. That costs time when you have none.
-- **Keep the files with it:** `terms.json` or `bob.limits`, both cards and the agreement.
 - **It is as secret as the directory.** Never start `run` from it while the directory exists.
 
 Start `run` within the time that `offer` or `accept` has named. Alice locks nothing before Bob's has started.
 
-If you are on two machines, use TCP in place of the mailbox. Give each `run`, and `accept`, your own address and that of the other:
-
-```sh
-ptlc-swap run --dir alice --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7701 --peer-address bob.example:7702
-```
-
-`--accept-from IP` closes connections from anybody else.
+If you do not share a machine, see [On two machines](#on-two-machines) for what takes the place of `--mailbox mail`.
 
 ## 6. Let `run` go on
 
@@ -160,7 +187,9 @@ ptlc-swap run --dir alice --rpc http://127.0.0.1:35997 --listen 0.0.0.0:7701 --p
 - **Nothing starts it again after a reboot.** Do that yourself, at once, with the same command, and write its number into the `.pid` file again.
 - **Leave the directory alone.** If you delete or move it while `run` goes on, `run` can do nothing more. That is [a lost directory](#a-lost-directory), even if the process is still there.
 
-`status` tells you where you are, also while `run` goes on:
+**Watch the log:** `tail -f bob.log` shows what `run` does, and what holds it up, such as a node that does not answer. Ctrl-C ends only the watching.
+
+`status` tells you where you are, also while `run` goes on. It asks no node:
 
 ```text
 $ ptlc-swap status --dir bob
@@ -246,6 +275,40 @@ What is different in the steps:
 
 Bob gets the sum less `--fee-sat`. Alice pays the fee of her funding on top. `docs/SIGNET_RUNBOOK.md` is about a swap on public signet.
 
+## On two machines
+
+Only one of you needs a machine that the other can connect to. Here that is Alice, and the devnet runs on hers. Bob needs an account on it for `ssh`, and does not do step 2. If it is the other way round, the one who can be reached has `--listen` in each command below, and the other has `--peer-address`.
+
+Before step 3, **Bob opens a tunnel** in a terminal of its own, and leaves it open until the swap is over. `alice.example` is Alice's machine:
+
+```sh
+while true; do
+  ssh -N -o ServerAliveInterval=15 -o ExitOnForwardFailure=yes \
+      -L 35997:127.0.0.1:35997 -L 7701:127.0.0.1:7701 alice.example
+  sleep 2
+done
+```
+
+Alice's node then answers him at the address that this guide uses, and so does her `run`. If the connection is lost, the loop opens it again. Until then, Bob's `run` can do nothing for him: it is as if his node were down. While her `run` does not go on, the terminal fills with `open failed: connect failed: Connection refused`. That is nothing to worry about. To end the loop, press Ctrl-C twice.
+
+What is different in the steps:
+
+- **Step 3.** Each makes their own card, and sends it to the other. For `mnemonic`, Bob needs only the `git clone` of step 2. Alice can make `bob.seed` in the same way as he does, for `devnet-fuse`: everybody knows the devnet's accounts.
+- **Step 5.** In place of `--mailbox mail`, Alice's `run` has `--listen 127.0.0.1:7701`. Bob's `accept` and `run` have `--peer-address 127.0.0.1:7701`, and so has `adopt` if he ever needs it.
+- **Step 7.** `recheck` needs the tunnel again.
+- **With bitcoin,** only Alice starts Bitcoin Core, and does so before Bob goes on. His tunnel also has `-L 18443:127.0.0.1:18443`. He copies the cookie, which is a new one each time that the node starts, and gets his address:
+
+  ```sh
+  scp alice.example:swap-btc/regtest/.cookie . && export COOKIE=$PWD/.cookie
+  BOB_ADDRESS=$(bitcoin-cli -regtest -rpccookiefile=$COOKIE -rpcwallet=bob getnewaddress "" bech32m)
+  ```
+
+Mind these:
+
+- **This is for trying it out with somebody you trust.** Bob takes the word of Alice's nodes for what is on the chains, and with the cookie he can spend out of her wallet. In earnest, each has nodes of their own, and the tunnel has only `-L 7701:127.0.0.1:7701`.
+- **Both clocks have to be right.** Let the systems set them.
+- **Without `ssh`,** Alice's `run` can have `--listen 0.0.0.0:7701`, and Bob's commands `--peer-address alice.example:7701`. Her router has to let that port through, and `--accept-from IP`, with his address, closes connections from anybody else. The messages are signed, so nobody can change them. But they are not encrypted: whoever reads along learns who swaps what with whom.
+
 ## Choosing the options
 
 **`--confirm`, for both.** If your transaction takes longer than this, you can lose what you lock. If the number is large, funds can stay locked for longer.
@@ -297,7 +360,11 @@ The disk is gone, or the directory was deleted. **If it still exists somewhere, 
 
 **Alice must never make a new offer from a copy,** to go on or to begin anew. Bob may know `t`, and then the new one is his for nothing.
 
-Copy your copy once more before you begin, and work with one of them.
+Work with a second copy, and leave the first one as it is. It has to be the copy of this swap, and there must be no `bob-copy` yet, or `alice-copy` for Alice:
+
+```sh
+[ -e bob-copy ] && echo "STOP: move the old bob-copy away first" || cp -Rp /path/on/another/disk/swap-1-bob bob-copy
+```
 
 #### You are Bob
 
@@ -309,13 +376,15 @@ Copy your copy once more before you begin, and work with one of them.
    ptlc-swap adopt --dir bob-copy --rpc http://127.0.0.1:35997
    ```
 
-   If the copy is from right after `keygen`, it has only the keys. Then the command also needs what `accept` had, and Alice's `run` has to be going:
+   If the copy is from right after `keygen`, it has only the keys. Then the command also needs what `accept` had, `--mailbox` or its replacement included, and Alice's `run` has to be going:
 
    ```sh
    ptlc-swap adopt --dir bob-copy --rpc http://127.0.0.1:35997 --peer alice.card --expect bob.limits --mailbox mail
    ```
 
-   It says which agreement this is. If you still have `bob.agreement`, compare the number. If it is another one, Alice has sent a second offer since, and `run` may be unable to answer her. Start it all the same: it takes yours back if she does not.
+   It says which agreement this is, and when you made the lock. **Compare the number with the one in `bob.agreement`.** If it is another one, this is the copy of another swap: move it away, and take the right one. If your account has locked again since, the command sees that by itself, and refuses.
+
+   With a copy that has only the keys, the number can also differ in the right one: Alice has sent a second offer since, and `run` may be unable to answer her. Start it all the same: it takes yours back if she does not.
 
 2. **Start `run` from the copy** with the options that you had, and keep it going. If it says that it waits for a message from Alice, ask her to keep her `run` going.
 3. **At the end, look at your account.** `run` may name the end wrongly.
@@ -376,10 +445,13 @@ It takes off what is damaged, and keeps the damaged file. Then start `run` at on
 
 | It says | Do |
 | --- | --- |
+| `NoM RPC transport: ...` or `Bitcoin RPC transport: ...` | Your node is away, or the tunnel to it. Bring it back, and leave `run` going: it goes on by itself. If that takes longer, start `run` again with the `--rpc` of another node. |
 | `no proof of work for difficulty ...` | Nothing: it goes on searching. Fused QSR avoids it. |
 | `no momentum has taken` ... `yet` | Your node has no pillar among its peers. Connect it to one, or stop `run` and start it again with the `--rpc` of another node. |
 | the node's newest momentum is too old | Look whether the node has peers and is synced, and whether your clock is right. |
 | the account cannot pay more | Fuse more QSR for it. |
+| `could not reach the peer`, or the connection `ended without an answer` | Ask the other whether their `run` goes on, and look at your tunnel. |
+| messages `wait until the peer connects to this address` | Ask the other whether their `run` goes on, and whether it has your address. |
 | Bob may have missed the peer's Unlock | Stop `run` at once, and start it with the `--rpc` of another node. |
 
 ### The wallet has replaced the funding

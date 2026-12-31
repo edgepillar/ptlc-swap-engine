@@ -21,7 +21,7 @@ use super::{
     Runtime, RuntimeError, Transport, clock, create_call, json, keys_match,
     keystore::Keystore,
     nodes,
-    reclaim::{own_blocks, takes_back},
+    reclaim::{locks, own_blocks, takes_back},
     sender, since,
 };
 use crate::{
@@ -34,6 +34,7 @@ use crate::{
         Action, Event, Intent, LegId, Role, Watch,
         agreement::Terms,
         journal::{JournalError, SessionJournal},
+        status::utc,
     },
 };
 
@@ -66,6 +67,10 @@ pub enum AdoptError {
     TakenBack,
     /// The journal has a Create of its own that is confirmed.
     HasOne,
+    /// The account has made the second one after the first, which is this
+    /// session's: for another swap, since a session makes one at most. The time is
+    /// that of its momentum, if it has one.
+    Earlier(Hash, Hash, Option<i64>),
     Runtime(RuntimeError),
 }
 
@@ -101,6 +106,18 @@ impl fmt::Display for AdoptError {
                  entry any more, come back to this command at once",
             ),
             Self::HasOne => out.write_str("the journal has another one that is confirmed"),
+            Self::Earlier(this, later, at) => {
+                let at = at.map_or("a moment ago".to_owned(), |at| format!("at {}", utc(at)));
+                write!(
+                    out,
+                    "this is the wrong copy, if you have lost your newest swap: this account has \
+                     locked for another swap since, {at}, with the block {}. So this copy is of \
+                     an earlier one. Nothing has been changed: take the copy of the newest swap. \
+                     Only if you want to go on with this earlier one, add --entry {}",
+                    crate::nom::encode::hex(later),
+                    crate::nom::encode::hex(this)
+                )
+            }
             Self::Runtime(error) => error.fmt(out),
         }
     }
@@ -140,8 +157,10 @@ pub(super) fn is_own_lock(
 }
 
 /// The newest block of Bob's account that is the Create of a session on `terms`,
-/// among its last 129. Nobody has to know its id then. `now` is the local clock:
-/// a node that is behind can show a lock, and not that there is none.
+/// among its last 129. Nobody has to know its id then. If the account has locked
+/// for another session since, a person who has lost the newest one holds the copy of
+/// an older one. `now` is the local clock: a node that is behind can show a lock, and
+/// not that there is none.
 pub fn find(
     terms: &Terms,
     keys: &Keystore,
@@ -154,9 +173,17 @@ pub fn find(
     nodes::check_nom(terms, node)?;
     // Before the blocks: a node that catches up meanwhile shows old ones.
     let head = i64::try_from(node.frontier_momentum()?.timestamp).unwrap_or(i64::MAX);
+    let mut later = None;
     for block in own_blocks(node, &keys.account().address())?.iter().rev() {
         if is_own_lock(terms, keys, block)? {
-            return Ok(Some(block.hash));
+            return match later {
+                Some((other, at)) => Err(AdoptError::Earlier(block.hash, other, at)),
+                None => Ok(Some(block.hash)),
+            };
+        }
+        if locks(block).is_some() {
+            let taken = block.confirmation;
+            later.get_or_insert((block.hash, taken.map(|taken| taken.momentum_timestamp)));
         }
     }
     match nodes::follows(terms, head, now) {
@@ -166,13 +193,13 @@ pub fn find(
 }
 
 /// Whether a session on `terms` could take the Create `id` for its own: its
-/// bytes, and the time of the chain.
+/// bytes, when a momentum took it, and the time of the chain.
 pub fn examine(
     terms: &Terms,
     keys: &Keystore,
     node: &NomClient,
     id: &Hash,
-) -> Result<(Vec<u8>, i64), AdoptError> {
+) -> Result<(Vec<u8>, i64, i64), AdoptError> {
     let head = node.frontier_momentum()?;
     let block = node.account_block(id)?.ok_or(AdoptError::Unknown)?;
     if !is_own_lock(terms, keys, &block)? {
@@ -195,6 +222,7 @@ pub fn examine(
     }
     Ok((
         block.json.get().as_bytes().to_vec(),
+        taken.momentum_timestamp,
         i64::try_from(head.timestamp).unwrap_or(i64::MAX),
     ))
 }
@@ -219,7 +247,7 @@ pub fn adopt(
     if journal.session().own_entry() == Some(*id) {
         return Err(AdoptError::Known);
     }
-    let (signed, chain_time) = examine(&terms, keys, node, id)?;
+    let (signed, _, chain_time) = examine(&terms, keys, node, id)?;
     let event = Event::Adopted {
         intent: Intent::CreateShort,
         hash: *id,
