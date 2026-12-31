@@ -243,7 +243,8 @@ fn a_funding_that_the_wallet_replaced_is_refunded_by_hand() {
         let expected = format!(
             "the wallet has put {new} in the place of the funding transaction {short}. This swap \
              cannot go on, and nobody else can take the bitcoin. After 2027-01-15 09:00:00 UTC, \
-             stop this process and run `ptlc-swap refund --funding` with that txid"
+             stop this process and run `ptlc-swap refund --funding` with that txid, and with \
+             --bitcoin-wallet"
         );
         assert!(said.contains(&expected), "{said}");
         // She does not send the old one again, which the node would refuse.

@@ -374,7 +374,8 @@ impl<T: Transport> Runtime<T> {
             format!(
                 "the wallet has put {other} in the place of the funding transaction {old}. This \
                  swap cannot go on, and nobody else can take the bitcoin. After {}, stop this \
-                 process and run `ptlc-swap refund --funding` with that txid",
+                 process and run `ptlc-swap refund --funding` with that txid, and with \
+                 --bitcoin-wallet",
                 utc(i64::from(agreement.bitcoin.locktime))
             )
         } else if let Some((other, _, depth)) = alive.iter().max_by_key(|(.., depth)| *depth) {

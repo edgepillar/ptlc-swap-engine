@@ -660,6 +660,24 @@ fn times_are_told_in_utc() {
     }
 }
 
+/// A session does not learn of a refund by hand, and takes it for a claim of Bob's. Only
+/// an Alice who gave bitcoin can have made one.
+#[test]
+fn a_loss_may_be_a_refund_by_hand() {
+    let tokens = Terms::V1a(agreement());
+    let bitcoin = Terms::V1b(bitcoin_swap::bitcoin_agreement());
+    for (terms, role, can_be) in [
+        (&tokens, Role::Alice, false),
+        (&tokens, Role::Bob, false),
+        (&bitcoin, Role::Alice, true),
+        (&bitcoin, Role::Bob, false),
+    ] {
+        let loss = status::loss(terms, role);
+        assert!(loss.starts_with("the peer took what"), "{loss}");
+        assert_eq!(loss.contains("this is no loss"), can_be, "{loss}");
+    }
+}
+
 #[test]
 fn a_distance_has_its_two_largest_units() {
     for (seconds, text) in [

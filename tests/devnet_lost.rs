@@ -489,6 +489,8 @@ fn alice_takes_her_bitcoin_back_with_her_keys_and_what_bob_has() {
         said.contains(&format!("goes to {to}, as you say.")),
         "{said}"
     );
+    let (started, why) = swap.says(&["run", "--dir", "alice-copy"]);
+    assert!(!started && why.contains("`run` does not know"), "{why}");
     let refund = said.split("sent the refund ").nth(1).unwrap();
     let refund = &refund[..64];
     // The new wallet has it, less the fee, once a block does.

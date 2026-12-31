@@ -64,6 +64,7 @@
 mod backup;
 mod balance;
 mod deal;
+mod elsewhere;
 mod words;
 
 use std::{
@@ -1457,6 +1458,7 @@ fn stopped(why: &str, at_stake: bool) -> Failure {
 
 fn run(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
+    elsewhere::may_run(&directory)?;
     let journal =
         SessionJournal::open(&directory).map_err(|error| unreadable(&directory, error))?;
     let keys = open_keys(options, &directory)?;
@@ -1648,7 +1650,11 @@ fn status(options: &Options) -> Result<(), Failure> {
     let directory = options.path("dir")?;
     let view = SessionJournal::view(&directory).map_err(|error| unreadable(&directory, error))?;
     // One write: a reader such as `grep -q` may leave after the first line.
-    print!("{}", report(&view, unix_now()));
+    let report = report(&view, unix_now());
+    match elsewhere::marked(&directory) {
+        Some(address) => print!("{}", elsewhere::told(&report, &address)),
+        None => print!("{report}"),
+    }
     Ok(())
 }
 
@@ -1724,9 +1730,9 @@ fn refund(options: &Options) -> Result<(), Failure> {
     // Also if that fails: with the copy of another swap, the bitcoin of that one is
     // spent, and hers is not.
     show(&mut std::io::stdout(), &says);
-    if let Some(address) = address {
-        let is_elsewhere = to.is_some() && matches!(node.wallet_has(&address), Ok(Some(false)));
-        let goes = goes_to(&address, to.is_some(), is_elsewhere);
+    if let Some(address) = &address {
+        let has_it = to.and_then(|_| node.wallet_has(address).ok().flatten());
+        let goes = goes_to(address, to.is_some(), has_it);
         show(&mut std::io::stdout(), &goes);
     }
     let key = to.map(|to| to.key);
@@ -1736,12 +1742,19 @@ fn refund(options: &Options) -> Result<(), Failure> {
         "sent the refund {}. If it waits too long, run this again with a higher --fee-sat",
         Txid::from_byte_array(refund)
     );
-    if to.is_some() {
+    if let Some(address) = address.filter(|_| to.is_some()) {
+        let marked = elsewhere::mark(&directory, &address);
         println!(
-            "Never start `run` again, also not before this refund is confirmed: it does not know of \
-             it, and can send the bitcoin to the address that you gave `keygen`. `status` goes on as \
-             if the bitcoin were locked, so look at your wallet"
+            "Never start `run` again, also not from a copy: it does not know of this refund, and can \
+             send the bitcoin to the address that you gave `keygen`. Look at your wallet"
         );
+        marked.map_err(|error| {
+            fail(
+                "the refund has gone out, but the directory cannot note that, so nothing keeps `run` \
+                 from starting",
+                error,
+            )
+        })?;
     } else if !knows || funding.is_some() {
         println!(
             "`status` and `run` do not know of it, and go on as if the bitcoin were locked: look \
@@ -1775,13 +1788,20 @@ fn where_it_goes(terms: &Terms, to: Option<BitcoinOutput>) -> Result<Option<Stri
 
 /// She reads that before anything is sent, and in time if she tries too early. An address
 /// that she has `chosen` can be in another wallet of hers, or be somebody else's.
-fn goes_to(address: &str, chosen: bool, is_elsewhere: bool) -> String {
-    match (chosen, is_elsewhere) {
+/// `has_it` is what the wallet that she named says, if there is one and it answers.
+fn goes_to(address: &str, chosen: bool, has_it: Option<bool>) -> String {
+    match (chosen, has_it) {
         (false, _) => format!("A refund goes to {address}, which you gave `keygen`."),
-        (true, false) => format!("A refund goes to {address}, as you say."),
-        (true, true) => format!(
+        (true, Some(true)) => {
+            format!("A refund goes to {address}, as you say. The wallet that you named has it.")
+        }
+        (true, Some(false)) => format!(
             "A refund goes to {address}, as you say. The wallet that you named does not have this \
              address: be sure that it is yours."
+        ),
+        (true, None) => format!(
+            "A refund goes to {address}, as you say. No wallet has said that it has this address: be \
+             sure that it is yours."
         ),
     }
 }
@@ -1822,9 +1842,16 @@ fn no_refund(error: &RefundError, from: Source, knows: bool) -> Failure {
             Some(files) => format!("If it is the transaction that paid, {files}"),
             None => return error.to_string(),
         },
-        RefundError::NotUnspent(_) => "If Bob took it, his tokens are yours: `ptlc-swap receive` \
-                                       takes them in"
-            .to_owned(),
+        RefundError::NotUnspent(_) => {
+            let tokens = "If Bob took it, his tokens are yours: `ptlc-swap receive` takes them in";
+            // It is the one that her session made.
+            let replaced = "If your own wallet has put another transaction in its place, name that \
+                            one with --funding: `run` says which it is";
+            match knows {
+                true => format!("{tokens}. {replaced}"),
+                false => tokens.to_owned(),
+            }
+        }
         // Her own journal knows whether she has.
         RefundError::TooEarly(..) if !knows => {
             "If you may have unlocked Bob's tokens before you lost the directory, do not wait for \
@@ -3043,6 +3070,7 @@ mod tests {
         let (card, tokens) = ("the card of --peer", "`ptlc-swap receive` takes them in");
         let scan = "scantxoutset start '[\"addr(bcrt1pswap)\"]'";
         let spent_too = "`ptlc-swap receive` takes in his tokens";
+        let replaced = "name that one with --funding: `run` says which";
         let nothing = || RefundError::NoFunding("bcrt1pswap".into());
         let other = || RefundError::NotThisSwap([1; 32]);
         let spent = || RefundError::NotUnspent([1; 32]);
@@ -3070,7 +3098,7 @@ mod tests {
             (other(), Offer, false, &[card]),
             (other(), Journal, false, &[]),
             (spent(), File, false, &[tokens]),
-            (spent(), Journal, true, &[tokens]),
+            (spent(), Journal, true, &[tokens, replaced]),
             (early(), File, false, &[tokens]),
             (early(), Journal, false, &[tokens]),
             // Her directory is whole: it knows whether she has unlocked anything.
@@ -3083,7 +3111,7 @@ mod tests {
             assert!(found.iter().all(Option::is_some), "{told}");
             assert!(found.is_sorted(), "{told}");
             assert_eq!(more.is_empty(), says.is_empty(), "{told}");
-            for what in [file, card, tokens] {
+            for what in [file, card, tokens, replaced] {
                 assert_eq!(more.contains(what), says.contains(&what), "{told}");
             }
         }
@@ -3099,16 +3127,17 @@ mod tests {
         let agreed = regtest_p2tr(&agreement.bitcoin.alice_output_key);
         let own = where_it_goes(&bitcoin, None).unwrap();
         assert_eq!(own.as_ref(), Some(&agreed));
-        let says = |chosen, is_elsewhere| goes_to(&agreed, chosen, is_elsewhere);
-        assert!(says(false, false).contains(&agreed));
-        assert!(says(false, false).contains("which you gave `keygen`"));
-        for is_elsewhere in [false, true] {
-            let said = says(true, is_elsewhere);
-            assert!(
-                said.contains(&agreed) && said.contains("as you say"),
-                "{said}"
-            );
-            assert_eq!(said.contains("be sure that it is yours"), is_elsewhere);
+        for has_it in [None, Some(false), Some(true)] {
+            let said = goes_to(&agreed, false, has_it);
+            assert!(said.contains(&agreed), "{said}");
+            assert!(said.contains("which you gave `keygen`"), "{said}");
+            let said = goes_to(&agreed, true, has_it);
+            assert!(said.contains(&agreed), "{said}");
+            assert!(said.contains("as you say"), "{said}");
+            let doubts = said.contains("be sure that it is yours");
+            assert_eq!(doubts, has_it != Some(true), "{said}");
+            let named = said.contains("The wallet that you named");
+            assert_eq!(named, has_it.is_some(), "{said}");
         }
         let to = |network| {
             let key = TweakedPublicKey::dangerous_assume_tweaked(
@@ -4777,6 +4806,22 @@ mod tests {
         ];
         let refused = typed("run", &[&running[..], &bitcoin].concat()).unwrap_err();
         assert!(refused.contains("--bitcoin-wallet"), "{refused}");
+        // Nor does it start once the bitcoin has gone elsewhere by hand, from here or from
+        // a copy that is made after that. One that nobody can read is a mark too.
+        let (mark, copy) = (Path::new(&alice).join(elsewhere::MARK), path("copy"));
+        elsewhere::mark(Path::new(&alice), "bcrt1pnew").unwrap();
+        typed("status", &["--dir", &alice]).unwrap();
+        typed("backup", &["--dir", &alice, "--to", &copy]).unwrap();
+        for dir in [&alice, &copy] {
+            let never = typed("run", &[&["--dir", dir], &running[2..]].concat()).unwrap_err();
+            assert!(never.contains("has gone to bcrt1pnew"), "{never}");
+        }
+        fs::remove_file(&mark).unwrap();
+        fs::create_dir(&mark).unwrap();
+        let never = typed("run", &running).unwrap_err();
+        assert!(never.contains("has gone to another address"), "{never}");
+        fs::remove_dir(&mark).unwrap();
+        assert_eq!(elsewhere::marked(Path::new(&alice)), None);
         let _held = SessionJournal::open(Path::new(&alice)).unwrap();
         assert_eq!(
             typed("run", &running).unwrap_err(),
