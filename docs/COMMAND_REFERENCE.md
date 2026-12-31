@@ -116,6 +116,7 @@ The timing rules come from the agreement:
 - **The legs.** One's own is `open` from the moment at which its lock is signed. The peer's is `open` while the session watches it or takes it, and `not taken` while there is nothing to do for it.
 - **`next`** is what the party does now.
 - **`sent`** names each chain send that the party signed, with the hash that nodes and explorers show.
+- **`peer`** names Alice's Bitcoin funding for Bob, once she has told him of it.
 - **`time`** bounds each step that is left, by the rules above and the local clock.
 
 In v1b, the long leg is the Bitcoin output and the short leg the NoM entry. `status` asks no node, so a chain may be further than it says. What holds a step up, such as a node that is down or too little plasma, only `run` prints. An older copy of a directory tells what it knows, which can be less than what happened.

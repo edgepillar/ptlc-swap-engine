@@ -438,7 +438,7 @@ ptlc-swap refund --dir alice-copy --bitcoin-rpc http://127.0.0.1:18443 --bitcoin
 ```
 
 - **If the copy has only the keys,** add the agreement, which `offer` has printed: `--terms alice.agreement`. If that file is gone too, ask Bob for his `bob.agreement`, which has the same in it. The command takes it only if all that it has of you is from your own keys, and pays the fee of `--fee-sat`, or 1,000 sat. The files of your offer do as well: `--terms terms.json --peer bob.card`.
-- **If your wallet is new or restored,** let it scan the chain first, or name the transaction that paid with `--funding`. Bob's side has seen it too, and he can tell you its id.
+- **If your wallet is new or restored,** let it scan the chain first, or name the transaction that paid with `--funding`. Bob's `status` shows its id in the line `peer:`, once your side has told him of it.
 - **Too early,** the command says what it waits for, and ends. Try again some minutes after that time.
 - **If you had unlocked Bob's tokens already,** they are on their way to your account once a momentum has taken your Unlock, whatever becomes of the bitcoin. `receive` takes them in, as above. Do not wait for them with the refund.
 - **If the bitcoin is spent,** look first at the agreement that the command names. If it is not that of the swap that you have lost, this is the copy of another one, and says nothing about yours. With `terms.json` and Bob's card, go by the sums: these files do not have the number. If it is the right one, Bob has taken it, or an earlier refund of yours.

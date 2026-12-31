@@ -179,6 +179,12 @@
    "file": "src/session/status.rs",
    "old": "            (Terms::V1b(_), Role::Alice) => {\n                \"look into",
    "new": "            (Terms::V1b(_), Role::Bob) => {\n                \"look into"
+  },
+  {
+   "id": "ST30 a Bob who does not see what paid him",
+   "file": "src/session/status.rs",
+   "old": "    let funding = session.bitcoin_claim().map(|claim| claim.funding);\n",
+   "new": "    let funding = session.bitcoin_funding();\n"
   }
  ]
 }

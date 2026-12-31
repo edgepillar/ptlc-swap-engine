@@ -49,7 +49,7 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 19 | 4 | 19 | 0 | #148, #226 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
 | `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; the order of an Unlock and a Reclaim; what an Unlock can pay before a party commits | 110 | 105 | 110 | 0 | #156, #161, #187 |
-| `status` | What `ptlc-swap status` tells: which step comes next and by when, what is confirmed, the dates, whether a process holds the session and what it means if none does, and a loss | 29 | 26 | 29 | 0 | #168, #193, #227, #235 |
+| `status` | What `ptlc-swap status` tells: which step comes next and by when, what is confirmed, the dates, whether a process holds the session and what it means if none does, and a loss | 30 | 27 | 30 | 0 | #168, #193, #227, #235 |
 | `relay` | Whether a party's Bitcoin claim or refund could enter its node's mempool, asked before the party commits: the node's floor and minimum, what a bump can lift and pay, and each way to a commitment | 20 | 19 | 20 | 0 | #171 |
 | `terms` | New terms that would trap a party, Alice's trial of her later steps before she funds, and which errors end a run with funds at stake | 9 | 9 | 9 | 0 | #174 |
 | `climb` | When a bump takes its next step and how large that is, also after a restart, with few blocks left and for an offer that the node refuses; how many blocks are left before a refund; what the wallet has to be able to do | 50 | 49 | 50 | 0 | #175, #177, #200 |
@@ -65,7 +65,7 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `time` | What time the session goes by when the party's clock is wrong, and a disk that is full | 25 | 21 | 25 | 0 | #221 |
 | `base` | What the other checks stand on: which files and directories count as private, the pinned certificate of a node, the addresses of a name, the scripts of the Bitcoin output, and both signatures of a claim | 41 | 33 | 41 | 0 | #222 |
 | `lock` | The lock of a v1a entry: what it is made of, which versions of an agreement begin and end a swap, and that an older copy knows its own | 13 | 13 | 13 | 0 | #225 |
-| | | 1213 | 960 | 1200 | 13 | |
+| | | 1214 | 961 | 1201 | 13 | |
 
 The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs, and asks for them itself.
 

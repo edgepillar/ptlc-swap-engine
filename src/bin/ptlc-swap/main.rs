@@ -1646,7 +1646,7 @@ fn no_refund(error: &RefundError, is_from_file: bool) -> Failure {
         (RefundError::NoFunding, _) => {
             let wallet = "If you know that you had paid, look whether this is the wallet that \
                           paid, and whether it has scanned the chain, or name the transaction \
-                          with --funding: Bob knows its id too";
+                          with --funding: Bob's `status` shows its id";
             match is_from_file {
                 true => format!("{error}. {wallet}. If that does not pay this swap either, {file}"),
                 false => format!("{error}. {wallet}"),

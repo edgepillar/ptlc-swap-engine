@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use bitcoin::{Txid, hashes::Hash as _};
+use bitcoin::{Transaction, Txid, consensus::deserialize, hashes::Hash as _};
 
 use super::{
     Action, Draft, Event, Intent, LegEnd, LegId, Role, Session, Summary, Watch,
@@ -397,6 +397,14 @@ pub fn report(view: &SessionView, now: i64) -> String {
     lines.extend(next.map(|step| format!("  next: {step}")));
     let signed = sends.iter().map(|send| sent(send, &summary, &actions));
     lines.extend(signed.map(|send| format!("  sent: {send}")));
+    // Alice may have to ask him for it, if her wallet has lost its history.
+    let funding = session.bitcoin_claim().map(|claim| claim.funding);
+    if let Some(funding) = funding.and_then(|bytes| deserialize::<Transaction>(bytes).ok()) {
+        lines.push(format!(
+            "  peer: Bitcoin funding {}",
+            funding.compute_txid()
+        ));
+    }
     lines.extend(
         times
             .iter()
