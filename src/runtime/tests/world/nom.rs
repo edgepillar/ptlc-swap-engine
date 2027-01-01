@@ -23,6 +23,19 @@
 //!   the time of the momentum that confirmed it. A node takes only calls that
 //!   the contract can read.
 //!
+//! Some nodes can be go-zenon-v1 instead ([`Nom::renew`]), which treats what
+//! waits in another way, at 4afd420:
+//!
+//! - **Between nodes** (`internal/protocol/manager.go`). It passes on a block
+//!   that a peer has given it, and goes on after one that it refuses. A new
+//!   connection gets nothing. But with each momentum it offers what has waited
+//!   for two of them to every peer again, and then after 3, 6, 12 and 24
+//!   (`internal/protocol/rebroadcast.go`).
+//! - **The pool** (`internal/chain/account_pool.go`). It refuses a block below
+//!   the price, unless that takes the place of another one. From a peer it takes
+//!   one that pays the price of the momentum before. After 360 momentums without
+//!   a confirmed block of an account it forgets what waits of that.
+//!
 //! All plasma is a thousandth of go-zenon's, and so is the proof of work.
 
 use std::{
@@ -63,6 +76,12 @@ const ROOM: u64 = 4_200;
 const TARGET: u64 = 1_050;
 /// The most momentums that a node gives up for a longer branch.
 const DEEPEST: usize = 30;
+/// After how many momentums go-zenon-v1 offers a block again, how often it does
+/// at most, for how many blocks of an account at once, and when it forgets them.
+const OFFERS_AFTER: u64 = 2;
+const OFFERS: u32 = 16;
+const OFFERS_AT_ONCE: usize = 8;
+const FORGETS_AFTER: u64 = 360;
 
 /// An account block.
 #[derive(Clone, Debug)]
@@ -368,6 +387,31 @@ struct Node {
     /// What each peer has had from this node, or the other way round.
     known: HashSet<(usize, Hash)>,
     up: bool,
+    /// What it remembers of each account with blocks that wait, if it is
+    /// go-zenon-v1.
+    v1: Option<BTreeMap<Address, Waits>>,
+}
+
+/// What go-zenon-v1 remembers of an account with blocks that wait.
+#[derive(Clone, Copy)]
+struct Waits {
+    /// The lowest of them, and the height of the chain when it became that.
+    lowest: Hash,
+    since: u64,
+    /// The height when it offered that one again last, and how often it did.
+    offered: u64,
+    times: u32,
+}
+
+impl Waits {
+    fn new(lowest: &Block, since: u64) -> Self {
+        Self {
+            lowest: lowest.hash,
+            since,
+            offered: 0,
+            times: 0,
+        }
+    }
 }
 
 impl Node {
@@ -386,6 +430,12 @@ impl Node {
 
     fn waiting(&self, account: &Address) -> &[Rc<Block>] {
         self.pool.get(account).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the block waits here.
+    fn holds(&self, block: &Block) -> bool {
+        let mut waiting = self.waiting(&block.account).iter();
+        waiting.any(|other| other.hash == block.hash)
     }
 
     /// The account's chain, with the blocks that wait.
@@ -434,6 +484,13 @@ impl Node {
             let mut blocks = gone.blocks.iter();
             blocks.any(|block| !block.receives() && block.hash == *hash)
         };
+        if self.v1.is_some() {
+            // It keeps what is below the receive of a send that is gone.
+            for waiting in self.pool.values_mut() {
+                let orphan = waiting.iter().position(|b| b.receives() && sent(&b.from));
+                waiting.truncate(orphan.unwrap_or(waiting.len()));
+            }
+        }
         self.pool.retain(|_, waiting| {
             !waiting
                 .iter()
@@ -464,6 +521,53 @@ impl Node {
             }
         }
         self.chain.push(momentum);
+    }
+
+    /// What go-zenon-v1 does once it has come to a new momentum: it forgets what
+    /// has waited for too long, and returns what it offers to its peers again.
+    /// Nothing if it is the original node.
+    fn looks_at_its_pool(&mut self) -> (Vec<Rc<Block>>, u32) {
+        let (height, prices) = (self.head().height, self.head().prices);
+        let Some(accounts) = &mut self.v1 else {
+            return (Vec::new(), 0);
+        };
+        let (mut again, mut forgotten) = (Vec::new(), 0);
+        accounts.retain(|account, _| self.pool.contains_key(account));
+        self.pool.retain(|account, waiting| {
+            if *account == PTLC_CONTRACT {
+                return true;
+            }
+            let new = Waits::new(&waiting[0], height);
+            let waits = accounts.entry(*account).or_insert(new);
+            if waits.lowest != waiting[0].hash {
+                *waits = new;
+            }
+            // A branch with fewer momentums can have come in between.
+            let waited = height.saturating_sub(waits.since);
+            if waited >= FORGETS_AFTER {
+                accounts.remove(account);
+                forgotten += 1;
+                return false;
+            }
+            let pause = match waits.times {
+                0 => OFFERS_AFTER,
+                times => (3 << (times - 1).min(3)).min(24),
+            };
+            let due = height.saturating_sub(waits.since.max(waits.offered)) >= pause;
+            let pays = |block: &&Rc<Block>| prices.paid_by(block, SCALE);
+            if due && waits.times < OFFERS && pays(&&waiting[0]) {
+                (waits.offered, waits.times) = (height, waits.times + 1);
+                again.extend(
+                    waiting
+                        .iter()
+                        .take(OFFERS_AT_ONCE)
+                        .take_while(pays)
+                        .cloned(),
+                );
+            }
+            true
+        });
+        (again, forgotten)
     }
 }
 
@@ -528,6 +632,12 @@ pub(super) struct Nom {
     /// A node that refuses the receives of users, and how often it has.
     pub(super) no_loose: Option<usize>,
     pub(super) refused: u32,
+    /// How often a node that is go-zenon-v1 refused a block that pays too
+    /// little, passed one on, offered one again and forgot those of an account.
+    pub(super) too_cheap: u32,
+    pub(super) passed_on: u32,
+    pub(super) offered_again: u32,
+    pub(super) forgotten: u32,
 }
 
 impl Nom {
@@ -553,6 +663,7 @@ impl Nom {
             peers: BTreeSet::new(),
             known: HashSet::new(),
             up: true,
+            v1: None,
         };
         let mut nom = Self {
             now,
@@ -582,9 +693,18 @@ impl Nom {
             held: Vec::new(),
             no_loose: None,
             refused: 0,
+            too_cheap: 0,
+            passed_on: 0,
+            offered_again: 0,
+            forgotten: 0,
         };
         nom.schedule((now / SLOT + 1) * SLOT, Event::Slot);
         nom
+    }
+
+    /// From now on, this node is go-zenon-v1.
+    pub(super) fn renew(&mut self, node: usize) {
+        self.nodes[node].v1 = Some(BTreeMap::new());
     }
 
     fn schedule(&mut self, at: i64, event: Event) {
@@ -657,7 +777,8 @@ impl Nom {
         self.nodes[a].peers.contains(&b)
     }
 
-    /// Connect two nodes. Each gets the other's pool and newest momentum.
+    /// Connect two nodes. Each gets the other's newest momentum, and its pool if
+    /// that is the original node.
     pub(super) fn connect(&mut self, a: usize, b: usize) {
         if !self.nodes[a].up || !self.nodes[b].up || self.connected(a, b) {
             return;
@@ -665,7 +786,10 @@ impl Nom {
         self.nodes[a].peers.insert(b);
         self.nodes[b].peers.insert(a);
         for (from, to) in [(a, b), (b, a)] {
-            let mut accounts: Vec<_> = self.nodes[from].pool.values().cloned().collect();
+            let mut accounts: Vec<_> = match self.nodes[from].v1 {
+                None => self.nodes[from].pool.values().cloned().collect(),
+                Some(_) => Vec::new(),
+            };
             for index in (1..accounts.len()).rev() {
                 let other = self.rng.range(0, index as i64) as usize;
                 accounts.swap(index, other);
@@ -1041,6 +1165,7 @@ impl Nom {
         self.momentums.insert(momentum.hash, Rc::clone(&momentum));
         self.nodes[pillar].follow(momentum);
         self.announce(pillar, None);
+        self.look_at_pool(pillar);
         while let Some(blocks) = self.next_receive(pillar) {
             let waiting = self.nodes[pillar].pool.entry(PTLC_CONTRACT).or_default();
             waiting.extend(blocks.iter().cloned());
@@ -1219,10 +1344,20 @@ impl Nom {
     fn hear_blocks(&mut self, node: usize, from: usize, blocks: &[Rc<Block>]) {
         let hashes = blocks.iter().map(|block| (from, block.hash));
         self.nodes[node].known.extend(hashes);
+        let passes_on = self.nodes[node].v1.is_some();
+        let mut new = Vec::new();
         for block in blocks {
-            if self.take(node, block).is_err() {
-                break;
+            let had = self.nodes[node].holds(block);
+            match self.admit(node, block, true) {
+                Ok(()) if !had => new.push(Rc::clone(block)),
+                Ok(()) => {}
+                Err(_) if passes_on => {}
+                Err(_) => break,
             }
+        }
+        if passes_on && !new.is_empty() {
+            self.passed_on += 1;
+            self.offer(node, &new);
         }
     }
 
@@ -1252,16 +1387,33 @@ impl Nom {
             at.follow(momentum);
         }
         self.announce(node, Some(from));
+        self.look_at_pool(node);
+    }
+
+    fn look_at_pool(&mut self, node: usize) {
+        let (blocks, forgotten) = self.nodes[node].looks_at_its_pool();
+        self.forgotten += forgotten;
+        if blocks.is_empty() {
+            return;
+        }
+        self.offered_again += 1;
+        for to in self.nodes[node].peers.clone() {
+            let hashes = blocks.iter().map(|block| (to, block.hash));
+            self.nodes[node].known.extend(hashes);
+            let (from, blocks) = (node, blocks.clone());
+            self.send(Event::Blocks { to, from, blocks });
+        }
     }
 
     /// Put a block into a node's pool. Nothing changes if it is there.
     fn take(&mut self, node: usize, block: &Rc<Block>) -> Result<(), &'static str> {
+        self.admit(node, block, false)
+    }
+
+    /// The same, for a block that a peer `gave` it, or that came in over its RPC.
+    fn admit(&mut self, node: usize, block: &Rc<Block>, gave: bool) -> Result<(), &'static str> {
         let at = &self.nodes[node];
-        if at
-            .waiting(&block.account)
-            .iter()
-            .any(|b| b.hash == block.hash)
-        {
+        if at.holds(block) {
             return Ok(());
         }
         if block.account == PTLC_CONTRACT {
@@ -1328,10 +1480,23 @@ impl Nom {
         let place = (block.height - confirmed) as usize - 1;
         if let Some(rival) = at.waiting(&block.account).get(place) {
             at.head().prices.prefers(block, rival)?;
+        } else if at.v1.is_some() {
+            let before = at.head().height - 1;
+            let before = at.momentum_at(before).filter(|_| gave);
+            let mut prices = [Some(at.head()), before].into_iter().flatten();
+            if !prices.any(|momentum| momentum.prices.paid_by(block, SCALE)) {
+                self.too_cheap += 1;
+                return Err("block price is too small");
+            }
         }
         let waiting = self.nodes[node].pool.entry(block.account).or_default();
         waiting.truncate(place);
         waiting.push(Rc::clone(block));
+        let at = &mut self.nodes[node];
+        let height = at.head().height;
+        if let Some(accounts) = at.v1.as_mut().filter(|_| place == 0) {
+            accounts.insert(block.account, Waits::new(block, height));
+        }
         if node == 0 && self.hoards && self.shuns == Some(block.account) {
             self.hoard.push(Rc::clone(block));
         }
@@ -1476,7 +1641,16 @@ impl Nom {
             }
             "ledger.publishRawTransaction" => {
                 let block = Block::read(&params[0]).ok_or("the block is malformed")?;
+                let (had, is_v1) = (at.holds(&block), at.v1.is_some());
                 self.take(node, &block)?;
+                if is_v1 && had {
+                    return Ok(Value::Null);
+                }
+                if is_v1 {
+                    // It may have had the block before, and its peers too.
+                    let known = &mut self.nodes[node].known;
+                    known.retain(|(_, hash)| *hash != block.hash);
+                }
                 self.offer(node, &[block]);
                 Value::Null
             }
@@ -1572,6 +1746,117 @@ fn a_block_goes_once_to_the_peers_of_the_node_that_it_came_in_at() {
     nom.advance(nom.now + 1_000);
     momentum(&mut nom, pillar);
     assert_eq!((waits(&nom), confirmed(&nom, &hash)), ([0, 0, 0], true));
+}
+
+/// go-zenon-v1 passes on what a peer has given it, so a block gets to a pillar
+/// that is no peer of its first node. The live test of such a node saw the same.
+#[test]
+fn a_new_node_passes_a_block_on() {
+    let mut nom = still(1, 3);
+    let (pillar, between, far) = (0, 1, 2);
+    nom.renew(between);
+    nom.connect(pillar, between);
+    nom.connect(between, far);
+    let user = user(&mut nom, 1, 1_000);
+    let hash = send(&mut nom, far, &user, NOTHING, 21).unwrap();
+    momentum(&mut nom, pillar);
+    assert!(confirmed(&nom, &hash) && nom.passed_on == 1);
+}
+
+/// go-zenon-v1 takes no block below the price, where the original node lets it
+/// wait. It still takes one that a peer gave it if that pays the price of the
+/// momentum before, and one in the place of another that pays less.
+#[test]
+fn a_new_node_refuses_a_block_below_the_price() {
+    for new in [false, true] {
+        let mut nom = still(1, 1);
+        if new {
+            nom.renew(0);
+        }
+        let [first, second] = [1, 2].map(|seed| user(&mut nom, seed, 1_000));
+        nom.traffic = Traffic {
+            fused: ROOM,
+            work: 0,
+            pays: 2_000,
+        };
+        momentum(&mut nom, 0);
+        assert_eq!(nom.longest().prices.fusion, 1_100);
+        // A block without data has 21 of base plasma.
+        let low = send(&mut nom, 0, &first, NOTHING, 23);
+        assert_eq!(low.err(), new.then_some("block price is too small"));
+        assert_eq!(nom.too_cheap, u32::from(new));
+        send(&mut nom, 0, &second, NOTHING, 24).unwrap();
+        momentum(&mut nom, 0);
+        assert_eq!(nom.longest().prices.fusion, 1_210);
+
+        let waits = nom.nodes[0].waiting(&second.address())[0].clone();
+        let pays = |fused: u64| {
+            Block {
+                fused,
+                ..(*waits).clone()
+            }
+            .sealed()
+        };
+        nom.take(0, &pays(25)).unwrap();
+        nom.nodes[0].pool.clear();
+        assert_eq!(nom.take(0, &pays(25)).is_err(), new);
+        nom.nodes[0].pool.clear();
+        nom.admit(0, &pays(24), true).unwrap();
+        nom.nodes[0].pool.clear();
+        assert_eq!(nom.admit(0, &pays(23), true).is_err(), new);
+    }
+}
+
+/// A new connection gets nothing that waits at a go-zenon-v1 node. That node
+/// offers it to all of its peers again after two momentums, and so a pillar that
+/// has forgotten a block gets it back.
+#[test]
+fn a_new_node_offers_a_block_again() {
+    let mut nom = still(1, 3);
+    let (pillar, node, late) = (0, 1, 2);
+    nom.renew(node);
+    nom.connect(pillar, node);
+    let user = user(&mut nom, 1, 1_000);
+    nom.advance(nom.now + 1_000);
+    let hash = send(&mut nom, node, &user, NOTHING, 21).unwrap();
+    nom.advance(nom.now + 1_000);
+    nom.forget_elsewhere(node, &user.address(), 0);
+    nom.connect(node, late);
+    momentum(&mut nom, pillar);
+    let waits = |nom: &Nom, node: usize| nom.nodes[node].waiting(&user.address()).len();
+    assert_eq!([pillar, node, late].map(|at| waits(&nom, at)), [0, 1, 0]);
+    momentum(&mut nom, pillar);
+    assert_eq!([pillar, node, late].map(|at| waits(&nom, at)), [1, 1, 1]);
+    assert_eq!(nom.offered_again, 1);
+    momentum(&mut nom, pillar);
+    assert!(confirmed(&nom, &hash));
+}
+
+/// go-zenon-v1 forgets what waits for an account after an hour. While it waits,
+/// the node offers it again less and less often, and not for ever.
+#[test]
+fn a_new_node_forgets_what_waits_for_an_hour() {
+    let mut nom = still(1, 2);
+    let (pillar, node) = (0, 1);
+    nom.renew(node);
+    nom.connect(pillar, node);
+    let user = user(&mut nom, 1, 1_000);
+    nom.shuns = Some(user.address());
+    nom.advance(nom.now + 1_000);
+    send(&mut nom, node, &user, NOTHING, 21).unwrap();
+    let mut offered = Vec::new();
+    for height in 1.. {
+        momentum(&mut nom, pillar);
+        if nom.offered_again as usize > offered.len() {
+            offered.push(height);
+        }
+        if nom.nodes[node].waiting(&user.address()).is_empty() {
+            assert_eq!((height, nom.forgotten), (FORGETS_AFTER, 1));
+            break;
+        }
+    }
+    assert_eq!(offered[..6], [2, 5, 11, 23, 47, 71]);
+    assert_eq!(offered.len(), OFFERS as usize);
 }
 
 /// A node changes to a longer branch, not to one of the same length, and

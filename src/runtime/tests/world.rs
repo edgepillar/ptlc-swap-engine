@@ -251,6 +251,9 @@ struct Plan {
     /// Which parties do not look after themselves: they are away when they
     /// should not be.
     careless: [bool; 2],
+    /// Whether about half of the NoM nodes are go-zenon-v1, or all of them. The
+    /// seed says which.
+    renewed: bool,
     /// Until when the world goes on at most, in seconds.
     end: i64,
 }
@@ -1250,6 +1253,16 @@ impl Run {
         let mut nom = Nom::new(plan.pillars, nodes, start, Rng::new(rng.next()));
         nom.longest_loser = plan.depth as usize - 1;
         nom.missed = plan.missed;
+        if plan.renewed {
+            // Of its own, so that the rest of the run is as without this.
+            let mut rng = Rng::new(seed ^ 0x4afd_4209);
+            let all = rng.one_in(4);
+            for node in 0..nodes {
+                if all || rng.one_in(2) {
+                    nom.renew(node);
+                }
+            }
+        }
         let parties = PARTIES.map(|role| {
             let index = role as usize;
             write_cookie(&folders[index].join(".cookie"));
