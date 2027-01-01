@@ -66,9 +66,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The original node and its devnet, and go-zenon-v1 at v1.0.0-rc1.
+  # The original node and its devnet, and go-zenon-v1 at v1.0.0-rc2.
   GO_ZENON_SHA: e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254
-  GO_ZENON_V1_SHA: 4afd4209ddbaa46c6305c7c531cc5d06de05cd3e
+  GO_ZENON_V1_SHA: b8b3abdb9f724dbffa00768713166159c633076a
   GO_VERSION: '1.27.4'
   # Multi-platform index digests of the base images that build and package
   # the node under test, read on 2026-12-19. ECR Public, Google's mirror and

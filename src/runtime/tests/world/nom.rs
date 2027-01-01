@@ -24,7 +24,7 @@
 //!   the contract can read.
 //!
 //! Some nodes can be go-zenon-v1 instead ([`Nom::renew`]), which treats what
-//! waits in another way, at 4afd420:
+//! waits in another way, at b8b3abd:
 //!
 //! - **Between nodes** (`internal/protocol/manager.go`). It passes on a block
 //!   that a peer has given it, and goes on after one that it refuses. A new
