@@ -1190,6 +1190,7 @@ fn a_block_waits_for_two_momentums_at_most_after_a_drop() {
         let before = last_send(&bob).hash;
         let since = second;
         while last_send(&bob).hash == before {
+            assert!(second - since < 10, "{:?}", bob.take_notes());
             second += 1;
             {
                 let mut node = swap.node.lock().unwrap();
@@ -1463,6 +1464,21 @@ fn a_search_leaves_an_unlock_time_for_a_momentum() {
     let (pool, notes) = answer.momentum(expiry - 2);
     assert_eq!(pool.len(), 1, "{notes}");
     assert!(started.elapsed() < WORK_BUDGET / 2, "{notes}");
+}
+
+/// A search for a better block for an Unlock could take thirty seconds. It ends
+/// after 28, eight seconds after a momentum is due, and not right after one.
+#[test]
+fn a_search_for_a_better_unlock_ends_in_time_for_a_momentum() {
+    let _world = searches(1, 200);
+    let mut answer = Answer::unlocks(600_000, 600_000);
+    answer.bob.work_budget = WORK_BUDGET;
+    let started = simulated::now();
+    let (pool, notes) = answer.momentum(answer.reclaims - 50);
+    assert_eq!(pool.len(), 1, "{notes}");
+    assert_eq!(WORK_BUDGET, Duration::from_secs(30));
+    let took = simulated::now() - started;
+    assert_eq!(took, Duration::from_secs(28), "{notes}");
 }
 
 /// His Unlock is still to come, as while its proof of work is searched for.

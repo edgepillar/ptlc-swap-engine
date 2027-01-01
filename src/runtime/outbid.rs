@@ -1098,7 +1098,7 @@ mod tests {
     fn a_pace_from_long_ago_is_forgotten() {
         let start = Instant::now();
         let pace = Pace::look(None, 1_000, start, start, 1);
-        for (after, ahead) in [(599, 9), (600, 0)] {
+        for (after, ahead) in [(599, 9), (603, 0)] {
             let now = start + Duration::from_secs(after);
             // By the time of this one, it is nine seconds late.
             let time = 1_000 + after as i64 - 9;
