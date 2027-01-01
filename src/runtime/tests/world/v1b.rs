@@ -290,6 +290,7 @@ pub(super) fn plan_for(rng: &mut Rng, terms: &Terms, asked: &Terms) -> Plan {
         away,
         stranger: rng.one_in(8).then(|| rng.range(1, 60)),
         careless,
+        renewed: false,
         end,
     }
 }
@@ -442,6 +443,14 @@ fn swap(seed: u64, story: bool) -> Outcome {
     swap_with(seed, story, |plan| plan)
 }
 
+/// The same with nodes of both kinds, or with go-zenon-v1 alone.
+fn renewed_swap(seed: u64, story: bool) -> Outcome {
+    swap_with(seed, story, |plan| Plan {
+        renewed: true,
+        ..plan
+    })
+}
+
 /// The same with another plan.
 pub(super) fn swap_with(seed: u64, story: bool, change: fn(Plan) -> Plan) -> Outcome {
     let mut run = Run::new(seed, story, |rng, keys| change(plan(rng, keys)));
@@ -470,10 +479,18 @@ fn whole_bitcoin_swaps_keep_to_the_rules() {
     sweep(swap, "PTLC_WORLD_BITCOIN_RUNS", 12);
 }
 
-/// The story of one run: `PTLC_WORLD_SEED=n`.
+/// Their NoM nodes and the pillars are go-zenon-v1, or some of them are.
+#[test]
+fn whole_bitcoin_swaps_on_new_nodes_keep_to_the_rules() {
+    sweep(renewed_swap, "PTLC_WORLD_NEW_RUNS", 6);
+}
+
+/// The story of one run: `PTLC_WORLD_SEED=n`, and `PTLC_WORLD_RENEWED=1` for one
+/// on new nodes.
 #[test]
 #[ignore = "prints one run"]
 fn tell_one_bitcoin_swap() {
+    let swap = [swap, renewed_swap][number("PTLC_WORLD_RENEWED", 0) as usize];
     let outcome = swap(number("PTLC_WORLD_SEED", 0), true);
     println!("{}\n{:?}", outcome.story.join("\n"), outcome.wrong);
 }
@@ -525,6 +542,7 @@ pub(super) fn quiet_with(price: i64, confirmations: u64) -> Run {
             away: [None, None],
             stranger: None,
             careless: [false; 2],
+            renewed: false,
         }
     })
 }

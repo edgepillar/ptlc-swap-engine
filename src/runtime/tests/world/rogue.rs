@@ -1365,7 +1365,7 @@ type Draw = fn(&mut Rng, [&Keystore; 2]) -> Terms;
 type PlanFor = fn(&mut Rng, &Terms, &Terms) -> Plan;
 
 /// Run the swap of `seed` between the engine and a rogue.
-fn swap(seed: u64, story: bool, terms: Draw, plan: PlanFor) -> Outcome {
+fn swap(seed: u64, story: bool, (terms, plan): (Draw, PlanFor), renewed: bool) -> Outcome {
     let role = PARTIES[(seed % 2) as usize];
     let (mut refused, mut twisted) = (Vec::new(), false);
     let mut run = Run::new(seed, story, |rng, keys| {
@@ -1383,6 +1383,7 @@ fn swap(seed: u64, story: bool, terms: Draw, plan: PlanFor) -> Outcome {
         }
         plan.away[role as usize] = None;
         plan.careless = [false; 2];
+        plan.renewed = renewed;
         plan.stranger = None;
         plan.lonely = None;
         for trouble in &mut plan.troubles {
@@ -1441,11 +1442,19 @@ fn swap(seed: u64, story: bool, terms: Draw, plan: PlanFor) -> Outcome {
 }
 
 fn token_swap(seed: u64, story: bool) -> Outcome {
-    swap(seed, story, v1a::terms, v1a::plan_for)
+    swap(seed, story, (v1a::terms, v1a::plan_for), false)
+}
+
+fn renewed_token_swap(seed: u64, story: bool) -> Outcome {
+    swap(seed, story, (v1a::terms, v1a::plan_for), true)
 }
 
 fn bitcoin_swap(seed: u64, story: bool) -> Outcome {
-    swap(seed, story, v1b::terms, v1b::plan_for)
+    swap(seed, story, (v1b::terms, v1b::plan_for), false)
+}
+
+fn renewed_bitcoin_swap(seed: u64, story: bool) -> Outcome {
+    swap(seed, story, (v1b::terms, v1b::plan_for), true)
 }
 
 /// The engine swaps with a party that does what it likes. `PTLC_WORLD_ROGUE_RUNS`
@@ -1460,18 +1469,32 @@ fn whole_bitcoin_swaps_with_a_rogue_lose_nothing() {
     sweep(bitcoin_swap, "PTLC_WORLD_ROGUE_RUNS", 4);
 }
 
-/// The story of one run: `PTLC_WORLD_SEED=n`.
+/// The nodes of both are go-zenon-v1, or some of them are.
+#[test]
+fn whole_swaps_with_a_rogue_on_new_nodes_lose_nothing() {
+    sweep(renewed_token_swap, "PTLC_WORLD_NEW_RUNS", 6);
+}
+
+#[test]
+fn whole_bitcoin_swaps_with_a_rogue_on_new_nodes_lose_nothing() {
+    sweep(renewed_bitcoin_swap, "PTLC_WORLD_NEW_RUNS", 4);
+}
+
+/// The story of one run: `PTLC_WORLD_SEED=n`, and `PTLC_WORLD_RENEWED=1` for one
+/// on new nodes.
 #[test]
 #[ignore = "prints one run"]
 fn tell_one_swap_with_a_rogue() {
-    let outcome = token_swap(number("PTLC_WORLD_SEED", 0), true);
+    let swap = [token_swap, renewed_token_swap][number("PTLC_WORLD_RENEWED", 0) as usize];
+    let outcome = swap(number("PTLC_WORLD_SEED", 0), true);
     println!("{}\n{:?}", outcome.story.join("\n"), outcome.wrong);
 }
 
 #[test]
 #[ignore = "prints one run"]
 fn tell_one_bitcoin_swap_with_a_rogue() {
-    let outcome = bitcoin_swap(number("PTLC_WORLD_SEED", 0), true);
+    let swap = [bitcoin_swap, renewed_bitcoin_swap][number("PTLC_WORLD_RENEWED", 0) as usize];
+    let outcome = swap(number("PTLC_WORLD_SEED", 0), true);
     println!("{}\n{:?}", outcome.story.join("\n"), outcome.wrong);
 }
 

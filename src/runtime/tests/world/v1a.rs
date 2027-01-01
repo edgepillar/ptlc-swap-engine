@@ -231,6 +231,7 @@ pub(super) fn plan_for(rng: &mut Rng, terms: &Terms, asked: &Terms) -> Plan {
         away,
         stranger: rng.one_in(8).then(|| rng.range(1, 60)),
         careless,
+        renewed: false,
         end,
     }
 }
@@ -352,6 +353,19 @@ impl Run {
         if deepest == world.nom.longest_loser {
             world.happened("a node gave up as many as it ever should");
         }
+        for (times, what) in [
+            (
+                world.nom.too_cheap,
+                "a v1 node refused a block below the price",
+            ),
+            (world.nom.passed_on, "a v1 node passed a block on"),
+            (world.nom.offered_again, "a v1 node offered a block again"),
+            (world.nom.forgotten, "a v1 node forgot what waited for long"),
+        ] {
+            if times > 0 {
+                world.happened(what);
+            }
+        }
         let events = std::mem::take(&mut world.events);
         drop(world);
         let notes = self.processes.iter_mut();
@@ -369,6 +383,14 @@ impl Run {
 /// Run the swap of `seed`.
 fn swap(seed: u64, story: bool) -> Outcome {
     swap_with(seed, story, |plan| plan)
+}
+
+/// The same with nodes of both kinds, or with go-zenon-v1 alone.
+fn renewed_swap(seed: u64, story: bool) -> Outcome {
+    swap_with(seed, story, |plan| Plan {
+        renewed: true,
+        ..plan
+    })
 }
 
 /// The same with another plan.
@@ -450,10 +472,19 @@ fn whole_swaps_keep_to_the_rules() {
     sweep(swap, "PTLC_WORLD_RUNS", 24);
 }
 
-/// The story of one run: `PTLC_WORLD_SEED=n`.
+/// Their nodes and the pillars are go-zenon-v1, or some of them are.
+/// `PTLC_WORLD_NEW_RUNS` says how many times, for each of these tests.
+#[test]
+fn whole_swaps_on_new_nodes_keep_to_the_rules() {
+    sweep(renewed_swap, "PTLC_WORLD_NEW_RUNS", 12);
+}
+
+/// The story of one run: `PTLC_WORLD_SEED=n`, and `PTLC_WORLD_RENEWED=1` for one
+/// on new nodes.
 #[test]
 #[ignore = "prints one run"]
 fn tell_one_swap() {
+    let swap = [swap, renewed_swap][number("PTLC_WORLD_RENEWED", 0) as usize];
     let outcome = swap(number("PTLC_WORLD_SEED", 0), true);
     println!("{}\n{:?}", outcome.story.join("\n"), outcome.wrong);
 }
@@ -495,6 +526,7 @@ pub(super) fn quiet_until(confirmations: u64, alice_s: u64, later: i64) -> Run {
             away: [None, None],
             stranger: None,
             careless: [false; 2],
+            renewed: false,
         }
     })
 }
