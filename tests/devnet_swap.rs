@@ -22,7 +22,9 @@
 //! Six scenarios keep nodes apart and join them again; see [`Split`]. They use
 //! `docker`, and expect the containers of the upstream devnet. Two fill the
 //! momentums; see [`Flood`]. The price of plasma that they leave falls by a
-//! twentieth with each momentum.
+//! twentieth with each momentum. One needs nodes of go-zenon-v1 with small
+//! pools, and `PTLC_DEVNET_POOL`, the number of accounts that one has room for;
+//! see [`Crowd`] and `docs/LIVE_TESTS.md`.
 
 use std::{
     collections::VecDeque,
@@ -979,6 +981,109 @@ impl Drop for Flood {
         let ended = self.thread.take().unwrap().join();
         log("nobody fills the momentums any more");
         assert!(ended.is_ok() || thread::panicking(), "the flood broke off");
+    }
+}
+
+/// Someone who keeps the pools of the nodes full until this is dropped, each
+/// block from an account that has none there. A node of go-zenon-v1 then
+/// forgets the account that came first, whatever its blocks pay.
+struct Crowd {
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+    /// How many of their own blocks were gone again before any momentum.
+    gone: Arc<AtomicUsize>,
+}
+
+impl Crowd {
+    /// Accounts for a pool that holds `pool` of them, with plasma from
+    /// `sponsor`. Each comes again once two pools' worth of others came.
+    fn accounts(sponsor: &Account, pool: usize) -> Vec<Account> {
+        let accounts: Vec<Account> = (0..3 * pool)
+            .map(|_| Account::from_seed(&mut random().unwrap()))
+            .collect();
+        let client = client();
+        for account in &accounts {
+            let data = abi::fuse(&account.address());
+            let started = Instant::now();
+            let quote = loop {
+                let own = sponsor.address();
+                let quote = client.plasma_quote(&own, USER_SEND, &PLASMA_CONTRACT, &data);
+                let quote = quote.unwrap();
+                if quote.available >= quote.required_fused {
+                    break quote;
+                }
+                let waited = started.elapsed();
+                assert!(waited < Duration::from_secs(120), "{quote:?}");
+                sleep(POLL);
+            };
+            let chain_id = client.frontier_momentum().unwrap().chain_id;
+            let position = client.next_position(chain_id, &sponsor.address()).unwrap();
+            let amount = amount_from_u128(50 * ONE);
+            let template = Template::send(position, PLASMA_CONTRACT, amount, QSR, data);
+            let block = sponsor.sign(template.with_fused_plasma(quote.required_fused));
+            client.publish(&block.unwrap()).unwrap();
+        }
+        for account in &accounts {
+            let started = Instant::now();
+            while client.fused_plasma(&account.address()).unwrap() == 0 {
+                let waited = started.elapsed();
+                assert!(waited < Duration::from_secs(120), "no plasma came");
+                sleep(POLL);
+            }
+        }
+        accounts
+    }
+
+    /// Fill a pool that holds `pool` accounts anew in each `pass`.
+    fn new(accounts: Vec<Account>, pool: usize, pass: Duration) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let gone = Arc::new(AtomicUsize::new(0));
+        let (stopped, forgotten) = (Arc::clone(&stop), Arc::clone(&gone));
+        let thread = thread::spawn(move || {
+            let (client, started) = (client(), Instant::now());
+            let mut waiting = VecDeque::new();
+            for (index, account) in accounts.iter().cycle().enumerate() {
+                let due = pass * u32::try_from(index).unwrap() / u32::try_from(pool).unwrap();
+                sleep(due.saturating_sub(started.elapsed()));
+                if stopped.load(Ordering::Relaxed) {
+                    break;
+                }
+                let own = account.address();
+                // A momentum may come between two of these calls. The next
+                // account follows soon.
+                let sent = client.frontier_momentum().ok().and_then(|head| {
+                    let quote = client.plasma_quote(&own, USER_SEND, &own, &[]).ok()?;
+                    let position = client.next_position(head.chain_id, &own).ok()?;
+                    let height = position.height;
+                    let block = Template::send(position, own, [0; 32], ZNN, Vec::new());
+                    let block = account.sign(block.with_fused_plasma(quote.required_fused));
+                    client.publish(&block.ok()?).ok()?;
+                    Some(height)
+                });
+                waiting.extend(sent.map(|height| (own, height)));
+                if waiting.len() > pool + pool / 4 {
+                    let (own, height) = waiting.pop_front().unwrap();
+                    let there = client.account_blocks_by_height(&own, height, 1);
+                    if there.is_ok_and(|blocks| blocks.is_empty()) {
+                        forgotten.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+            gone,
+        }
+    }
+}
+
+impl Drop for Crowd {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let ended = self.thread.take().unwrap().join();
+        log("nobody fills the pools any more");
+        assert!(ended.is_ok() || thread::panicking(), "the crowd broke off");
     }
 }
 
@@ -2034,4 +2139,45 @@ fn full_momentums_make_a_send_pay_more() {
     });
     assert!(noted("alice: replaced waiting CreateLong").is_some());
     assert!(noted("bob: replaced waiting CreateShort").is_some());
+}
+
+/// The pools of all nodes are full from the first send until both parties
+/// have their Unlocks in the chain.
+#[test]
+#[ignore = "needs a devnet whose nodes have small pools; see the module documentation"]
+fn a_swap_gets_through_pools_that_are_always_full() {
+    let _devnet = lock(&DEVNET);
+    lock(&NOTES).clear();
+    let number = |name: &str| env::var(name).ok().map(|text| text.parse().unwrap());
+    let pool = number("PTLC_DEVNET_POOL").expect("set PTLC_DEVNET_POOL") as usize;
+    let pass = Duration::from_millis(number("PTLC_DEVNET_POOL_MS").unwrap_or(5_000));
+    let sponsor = Account::from_seed(&mut seed("PTLC_DEVNET_BOB_SEED"));
+    let accounts = Crowd::accounts(&sponsor, pool);
+    let contract_from = contract_height();
+    let mut swap = propose_with(Windows {
+        short_after: 600,
+        ..Windows::default()
+    });
+    let crowd = Crowd::new(accounts, pool, pass);
+    let mut bob = fund_both(&mut swap);
+    while noted("alice: UnlockShort confirmed").is_none()
+        || noted("bob: UnlockLong confirmed").is_none()
+    {
+        let late = unix_now() >= swap.agreement.short.expiry;
+        assert!(!late, "no momentum took both Unlocks in time");
+        attempt("alice", &mut swap.alice);
+        attempt("bob", &mut bob);
+        sleep(POLL);
+    }
+    let gone = crowd.gone.load(Ordering::Relaxed);
+    drop(crowd);
+    log(&format!(
+        "{gone} blocks of others were gone before a momentum"
+    ));
+    assert!(gone >= pool, "the pools were not full");
+
+    let (alice, bob) = finish(&mut swap, &mut bob);
+    assert_eq!(ends(&alice), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert_eq!(ends(&bob), (LegEnd::Redeemed, LegEnd::Redeemed));
+    assert!(contract_rules_hold(contract_from) >= 2);
 }

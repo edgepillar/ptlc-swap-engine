@@ -42,18 +42,19 @@ Once, by hand, three nodes of the new kind and two of the original one made up o
 
 ## Continuous acceptance
 
-`scripts/acceptance.sh demos|nom|bitcoin|live|crash|all` runs the acceptance suites:
+`scripts/acceptance.sh demos|nom|bitcoin|live|crash|all|pools` runs the acceptance suites:
 - `demos` runs three demos on a fresh devnet: v1a over TCP with two addresses, v1b over the mailbox, and v1b again on a private signet, over TCP with one address. So each transport runs end to end.
 - `nom` runs the ignored live tests that need only the devnet. Six of them keep its nodes apart, so this suite needs the `docker` command. Two others fill its momentums. Then it publishes random calls of the PTLC contract, right and wrong ones, and reads the whole chain through the model of go-zenon that the offline tests use (`src/runtime/tests/world/replayed.rs`).
 - `bitcoin` runs those that also need Bitcoin. Before that, it holds the model of a Bitcoin node, which the offline tests use, against the `bitcoind` in the path (`src/runtime/tests/fake_node/compared.rs`).
 - `live` runs `nom` and `bitcoin`.
 - `crash` runs the kill harness for both profiles.
 - `all` runs `demos`, `live` and `crash` in that order.
+- `pools` runs one swap while others fill the pools of all nodes anew every five seconds. It is no part of `all` here, since it needs nodes of its own: `go-zenon-v1` with room for 16 accounts in its pool, not for 16,384. Set `POOL_ACCOUNTS=16` for `scripts/devnet-image-v1.sh` to build them. That number is all that differs, so how such a node makes room is what the real one does ([`SAFETY.md`](SAFETY.md#known-limitations), "It makes room when its pool is full").
 
 All but `demos` derive the funded devnet accounts and fuse plasma. `bitcoin` and `crash` then start their own regtest node.
 
 The `Devnet acceptance` workflow runs this script on GitHub:
-- **Nightly:** every suite, and `bitcoin` a second time on Bitcoin Core 28.0, the oldest release that v1b takes (`bitcoin-oldest`). All of it runs on both of go-zenon's nodes.
+- **Nightly:** every suite, and `bitcoin` a second time on Bitcoin Core 28.0, the oldest release that v1b takes (`bitcoin-oldest`). All of it runs on both of go-zenon's nodes, but `pools` on `go-zenon-v1` only.
 - **Weekly:** every suite on `go-zenon-v1` at the tip of its branch `dev`. The other runs use a pinned commit, so this shows early when a change there reaches the engine.
 - **On demand:** the suite and the node you choose, at the pinned commit or at a commit or branch you name.
 - **On a pull request that changes the engine, its live tests, the scripts or the workflow:** the demos, on both nodes.

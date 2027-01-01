@@ -28,7 +28,7 @@ name: Devnet acceptance
         required: true
         default: demos
         type: choice
-        options: [demos, nom, bitcoin, bitcoin-oldest, live, crash, all]
+        options: [demos, nom, bitcoin, bitcoin-oldest, live, crash, pools, all]
       node:
         description: Which of go-zenon's nodes to run it on
         required: true
@@ -95,9 +95,13 @@ jobs:
       fail-fast: false
       matrix:
         # The parts of `live` and `all`; any other suite is one job.
-        suite: ${{ fromJSON('{"live":["nom","bitcoin"],"all":["demos","nom","bitcoin","bitcoin-oldest","crash"]}')[inputs.suite || (github.event_name == 'schedule' && 'all')] || fromJSON(format('["{0}"]', inputs.suite || 'demos')) }}
+        suite: ${{ fromJSON('{"live":["nom","bitcoin"],"all":["demos","nom","bitcoin","bitcoin-oldest","crash","pools"]}')[inputs.suite || (github.event_name == 'schedule' && 'all')] || fromJSON(format('["{0}"]', inputs.suite || 'demos')) }}
         # The weekly run is for go-zenon-v1 only.
         node: ${{ fromJSON('{"original":["original"],"v1":["v1"],"both":["original","v1"]}')[inputs.node || (github.event.schedule == '41 5 * * 1' && 'v1') || 'both'] }}
+        # The pool of the original node has no limit that could be made small.
+        exclude:
+          - suite: pools
+            node: original
     env:
       SUITE: ${{ matrix.suite }}
       NODE: ${{ matrix.node }}
@@ -222,6 +226,7 @@ jobs:
         env:
           GO_ZENON: ${{ github.workspace }}/go-zenon
           GO_ZENON_V1: ${{ github.workspace }}/go-zenon-v1
+          POOL_ACCOUNTS: ${{ matrix.suite == 'pools' && '16' || '' }}
         run: scripts/devnet-image-v1.sh
       - name: Run the acceptance suite
         working-directory: ptlc-swap-engine

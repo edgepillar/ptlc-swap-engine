@@ -14,6 +14,10 @@
 # devnet of the original one has an epoch of ten minutes and short locks for
 # stakes. No swap depends on either.
 #
+# POOL_ACCOUNTS=16 builds a node whose pool has room for so many accounts, not
+# for 16,384, for the suite `pools` of scripts/acceptance.sh. Nothing else
+# changes, neither there nor in GO_ZENON_V1.
+#
 # To have the original node back: FAST=1 test/devnet/build-image.sh in GO_ZENON.
 set -eu
 
@@ -38,8 +42,24 @@ fi
 CONTEXT="$(mktemp -d)"
 trap 'rm -rf "$CONTEXT"' EXIT
 ARCH="$(docker version --format '{{.Server.Arch}}')"
+SMALL=""
+if [ -n "${POOL_ACCOUNTS:-}" ]; then
+  python3 -I - "$GO_ZENON_V1/internal/chain/account_pool.go" "$POOL_ACCOUNTS" "$CONTEXT" <<'POOL'
+import json, pathlib, sys
+
+source, accounts, context = pathlib.Path(sys.argv[1]).resolve(), int(sys.argv[2]), sys.argv[3]
+text, limit = source.read_text(), "DefaultMaxUncommittedAccounts = 16_384\n"
+if text.count(limit) != 1:
+    sys.exit(f"{source} has another limit for the accounts in the pool")
+changed = pathlib.Path(context, "account_pool.go")
+changed.write_text(text.replace(limit, f"DefaultMaxUncommittedAccounts = {accounts}\n"))
+pathlib.Path(context, "overlay.json").write_text(json.dumps({"Replace": {str(source): str(changed)}}))
+POOL
+  SMALL=", with room for $POOL_ACCOUNTS accounts in its pool"
+fi
 (cd "$GO_ZENON_V1" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" GOWORK=off \
-  go build -trimpath -buildvcs=false -o "$CONTEXT/znnd" ./cmd/znnd)
+  go build -trimpath -buildvcs=false ${SMALL:+-overlay "$CONTEXT/overlay.json"} \
+  -o "$CONTEXT/znnd" ./cmd/znnd)
 # up.sh notes when a node started, from a line that the original one prints.
 # The label tells the live tests which node they are on.
 cat > "$CONTEXT/start.sh" <<'START'
@@ -59,4 +79,4 @@ docker build -q -t "$IMAGE" "$CONTEXT"
 # The container that built the original one wrote it as root.
 rm -f "$PROGRAM"
 cp "$CONTEXT/znnd" "$PROGRAM"
-echo "$IMAGE runs go-zenon-v1 of $(git -C "$GO_ZENON_V1" rev-parse HEAD)"
+echo "$IMAGE runs go-zenon-v1 of $(git -C "$GO_ZENON_V1" rev-parse HEAD)$SMALL"
