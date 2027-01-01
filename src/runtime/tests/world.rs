@@ -125,6 +125,9 @@ enum Fault {
     /// The momentums are full of blocks that pay so many thousandths of the
     /// price.
     Full(u64),
+    /// Others fill the pools of the nodes, each time within so many milliseconds.
+    /// Those of go-zenon-v1 then forget what came first.
+    FullPools(i64),
     /// The parties' messages are lost.
     NoMail,
     /// The party's Bitcoin node stops, or loses its peers.
@@ -252,7 +255,7 @@ struct Plan {
     /// should not be.
     careless: [bool; 2],
     /// Whether about half of the NoM nodes are go-zenon-v1, or all of them. The
-    /// seed says which.
+    /// seed says which, and in which troubles others fill their pools.
     renewed: bool,
     /// Until when the world goes on at most, in seconds.
     end: i64,
@@ -553,6 +556,7 @@ impl World {
                     pays,
                 };
             }
+            Fault::FullPools(within) => self.nom.fill_pools(Some(within)),
             Fault::NoMail => self.no_mail = true,
             Fault::BitcoinStops(role) => self.set_bitcoin(role, false, true),
             Fault::BitcoinCutOff(role) => self.set_bitcoin(role, true, false),
@@ -587,6 +591,7 @@ impl World {
             Fault::Lossy(role, _) => self.party(role).loses = NEVER,
             Fault::Quiet => self.nom.missed = self.plan.missed,
             Fault::Full(_) => self.nom.traffic = nom::Traffic::default(),
+            Fault::FullPools(_) => self.nom.fill_pools(None),
             Fault::NoMail => self.no_mail = false,
             Fault::BitcoinStops(role) | Fault::BitcoinCutOff(role) => {
                 self.set_bitcoin(role, true, true);
@@ -1247,7 +1252,7 @@ impl Run {
             });
             Keystore::generate(&folders[role as usize], role, &account, output).unwrap()
         });
-        let plan = plan(&mut rng, [&keys[0], &keys[1]]);
+        let mut plan = plan(&mut rng, [&keys[0], &keys[1]]);
         let start = START * 1_000;
         let nodes = plan.pillars + PARTIES.len() + 1;
         let mut nom = Nom::new(plan.pillars, nodes, start, Rng::new(rng.next()));
@@ -1260,6 +1265,15 @@ impl Run {
             for node in 0..nodes {
                 if all || rng.one_in(2) {
                     nom.renew(node);
+                }
+            }
+            for trouble in &mut plan.troubles {
+                let lasts = 1_000 * rng.range(v1a::TROUBLE / 2, v1a::TROUBLE);
+                let begins = rng.range(0, 1_000 * v1a::TROUBLE - lasts);
+                let within = 1_000 * rng.range(0, 30);
+                if rng.one_in(3) {
+                    let full = Fault::FullPools(within);
+                    trouble.faults.push((begins, begins + lasts, full));
                 }
             }
         }

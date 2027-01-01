@@ -106,6 +106,18 @@
    "file": "src/runtime.rs",
    "old": "        if !end || since(*self.unlisted.get_or_insert_with(clock)) < UNLISTED_FOR {\n",
    "new": "        if !end || since(*self.unlisted.get_or_insert_with(clock)) < Duration::ZERO {\n"
+  },
+  {
+   "id": "RC18 a receive that is signed again right after a momentum each time",
+   "file": "src/runtime/outbid.rs",
+   "old": "            turns: loose.turns + 1,\n",
+   "new": "            turns: 0,\n"
+  },
+  {
+   "id": "RC19 a receive signed again late that waits from the next momentum on",
+   "file": "src/runtime/outbid.rs",
+   "old": "            held_at: loose.held_at,\n",
+   "new": "            held_at: None,\n"
   }
  ]
 }

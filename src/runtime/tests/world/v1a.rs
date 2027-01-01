@@ -361,6 +361,7 @@ impl Run {
             (world.nom.passed_on, "a v1 node passed a block on"),
             (world.nom.offered_again, "a v1 node offered a block again"),
             (world.nom.forgotten, "a v1 node forgot what waited for long"),
+            (world.nom.pushed_out, "a v1 node's pool was full"),
         ] {
             if times > 0 {
                 world.happened(what);
@@ -629,21 +630,77 @@ fn alice_receives(fused: u64) -> (Run, usize, Address) {
     (run, node, account)
 }
 
+/// Others fill the pools of the pillars again and again, for as long as the swap
+/// takes, and what comes in is gone there after some seconds. A block gets
+/// through if it comes shortly before a momentum is due. Most often the parties'
+/// own nodes still have it: they are the original ones. Once they are of the new
+/// kind too, and forget it as well. Then others also keep the prices above the
+/// least, so that an Unlock takes proof of work. And then each message takes longer
+/// than a second as well, so that the party learns late when a momentum has come.
+#[test]
+fn a_swap_gets_through_pools_that_are_always_full() {
+    let (quick, slow) = ((20, 400), (500, 1_500));
+    for (within, others, fused, all, latency) in [
+        (3_000, 0, 2_000, false, quick),
+        (5_000, 0, 2_000, false, quick),
+        (3_000, 0, 2_000, true, quick),
+        (4_000, 1_080, 2_000, false, quick),
+        (4_000, 1_080, 100, false, quick),
+        (4_000, 1_080, 2_000, false, slow),
+        (4_000, 1_080, 100, false, slow),
+    ] {
+        let mut run = quiet(2, fused);
+        {
+            let mut world = run.world.borrow_mut();
+            let (pillars, nodes) = (world.plan.pillars, world.plan.pillars + PARTIES.len());
+            let new = if all { nodes } else { pillars };
+            (0..new).for_each(|node| world.nom.renew(node));
+            world.nom.latency = latency;
+            world.nom.fill_pools(Some(within));
+            world.nom.traffic = nom::Traffic {
+                fused: others,
+                work: others,
+                pays: 1_000,
+            };
+        }
+        run.go();
+        let case = format!("{within} {others} {fused} {all} {latency:?}");
+        assert_eq!(
+            PARTIES.map(|role| wrong(&run, role)),
+            [None, None],
+            "{case}"
+        );
+        let end = |process: &Process| process.finished.map(|end| (end.long, end.short));
+        let both = Some((LegEnd::Redeemed, LegEnd::Redeemed));
+        assert_eq!(
+            [0, 1].map(|index| end(&run.processes[index])),
+            [both; 2],
+            "{case}"
+        );
+        assert!(run.world.borrow().nom.pushed_out > 0);
+    }
+}
+
 /// After a branch has lost, a receive can wait in the party's own node alone.
 /// No other node has it, and this one does not offer it to them again. The
-/// party signs another one, which goes to all of them, and pays only a little
-/// more. If that gets lost too, the next ones wait longer.
+/// party signs another one, which pays only a little more. While none of them
+/// gets to a pillar, each waits longer. The next one goes to all peers, and gets
+/// into a momentum.
 #[test]
 fn a_receive_that_no_other_node_has_is_signed_again() {
     let (mut run, node, account) = alice_receives(2_000);
     let mut paid = run.world.borrow().nom.paid(node, &account);
     assert_eq!(paid, [42]);
+    let pillars = run.world.borrow().plan.pillars;
+    {
+        // She follows the chain all the same: a node that is no pillar is a peer
+        // of hers, and does not pass her blocks on.
+        let nom = &mut run.world.borrow_mut().nom;
+        nom.forget_elsewhere(node, &account, 0);
+        (0..pillars).for_each(|pillar| nom.disconnect(node, pillar));
+    }
     let (mut waits, mut height) = (Vec::new(), run.world.borrow().nom.longest().height);
     while waits.len() < 5 {
-        run.world
-            .borrow_mut()
-            .nom
-            .forget_elsewhere(node, &account, 0);
         let last = *paid.last().unwrap();
         let world = Rc::clone(&run.world);
         let again = |_: &Run| world.borrow().nom.paid(node, &account) != [last];
@@ -651,13 +708,18 @@ fn a_receive_that_no_other_node_has_is_signed_again() {
         paid.extend(run.world.borrow().nom.paid(node, &account));
         let now = run.world.borrow().nom.longest().height;
         waits.push(now - std::mem::replace(&mut height, now));
-        // The other nodes have it now.
-        run.world.borrow_mut().pass(500);
     }
     assert_eq!(
         (waits, paid),
         (vec![3, 3, 3, 6, 12], vec![42, 43, 44, 45, 46, 47])
     );
+    // A new peer gets all that waits, and loses it again.
+    (0..pillars).for_each(|pillar| run.world.borrow_mut().nom.connect(node, pillar));
+    run.world.borrow_mut().pass(500);
+    run.world
+        .borrow_mut()
+        .nom
+        .forget_elsewhere(node, &account, 0);
     run.go();
     assert_eq!(wrong(&run, Role::Alice), None);
 }

@@ -34,8 +34,8 @@
   {
    "id": "WD5 a dropped send that is never signed again",
    "file": "src/runtime.rs",
-   "old": "        let ready = attempt.missed >= attempt.replace_after();\n",
-   "new": "        let ready = false && attempt.missed >= attempt.replace_after();\n"
+   "old": "(attempt.missed >= attempt.replace_after(), attempt.turns)",
+   "new": "(false && attempt.missed >= attempt.replace_after(), attempt.turns)"
   },
   {
    "id": "WD6 a send that momentums pass over for good",

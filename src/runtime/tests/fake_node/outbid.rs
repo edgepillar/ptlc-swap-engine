@@ -527,6 +527,7 @@ fn momentums_that_were_rolled_back_do_not_count() {
             swap.node.lock().unwrap().momentum += 1;
         }
         swap.node.lock().unwrap().now = (at + second) as u64;
+        bob.pace = None;
         bob.round(at + second).unwrap();
         bids.push(last_send(&bob).hash != first);
     }
@@ -559,7 +560,8 @@ fn a_node_that_is_behind_starts_no_bid() {
 /// After how many momentums each send gets a better block, and why. An Unlock
 /// whose `t` is out does not wait for three of them if one was full, nor for
 /// any while it pays too little. A bid that the node refused, and one that
-/// paid only a little more, make the wait twice as long.
+/// paid only a little more, make the wait twice as long, but not past a part of
+/// the time that is left for such an Unlock.
 #[test]
 fn the_wait_for_a_bid_depends_on_the_send_and_on_the_bids_before() {
     use Why::{Outpaid, Stuck, Weak};
@@ -570,6 +572,7 @@ fn the_wait_for_a_bid_depends_on_the_send_and_on_the_bids_before() {
         weak: false,
         refused: 0,
         offers: 0,
+        left: u64::MAX,
     };
     let first = |wait: Wait| {
         let mut waits = (0..200).map(|passed| (passed, Wait { passed, ..wait }.over()));
@@ -620,6 +623,12 @@ fn the_wait_for_a_bid_depends_on_the_send_and_on_the_bids_before() {
         // They hold back no other bid.
         assert_eq!(offers(full, times), Some((3, Outpaid)));
         assert_eq!(offers(urgent_full, times), Some((1, Outpaid)));
+        // An Unlock that has to be in time goes by the time that is left.
+        for (left, most) in [(0, 3), (127, 3), (128, 4), (1_000, 31), (100_000, 96)] {
+            let wait = Wait { left, ..urgent };
+            assert_eq!(offers(wait, times), Some(((3 * twice).min(most), Stuck)));
+            assert_eq!(refused(wait, times), Some((short.min(most), Stuck)));
+        }
     }
 }
 
@@ -756,6 +765,7 @@ impl Answer {
             node.now = now as u64;
             node.momentum += 1;
         }
+        self.bob.pace = None;
         let _ = self.bob.round(now);
         let notes = format!("{now}: {:?}", self.bob.take_notes());
         (self.node.lock().unwrap().pool.clone(), notes)
@@ -1113,11 +1123,17 @@ fn an_unlock_that_pays_too_little_searches_on_with_a_node_that_is_behind() {
     assert_eq!(last_send(&answer.bob).earlier.len(), 1, "{notes:?}");
 }
 
-/// The offers for a send that no full momentum has passed over, `second`
-/// momentums after its first block: from the fourth on, the wait is twice as
-/// long each time.
-fn offers(second: i64) -> u64 {
-    let due = [3, 6, 9, 15, 27, 51];
+/// When the offers for a send come that no full momentum has passed over, in
+/// momentums after its first block: from the fourth on, the wait is twice as long
+/// each time.
+const OFFERS: [i64; 6] = [3, 6, 9, 15, 27, 51];
+
+/// The same for an Unlock whose `t` is out, with about 360 momentums until its
+/// entry expires: it never waits for more than one in 32 of them.
+const HURRIED: [i64; 6] = [3, 6, 9, 15, 26, 37];
+
+/// How many of them have come by then.
+fn offers(due: [i64; 6], second: i64) -> u64 {
     due.iter().filter(|due| second >= **due).count() as u64
 }
 
@@ -1133,19 +1149,20 @@ fn an_unlock_that_waits_for_no_reason_is_offered_again() {
     for second in 0..=46 {
         let (pool, notes) = answer.momentum(start + second);
         let paid = (fused(&pool[0]), difficulty(&pool[0]));
-        assert_eq!(paid, (9_958_000 + offers(second), 0), "{notes}");
+        let more = offers(HURRIED, second);
+        assert_eq!(paid, (9_958_000 + more, 0), "{notes}");
         // It does not look for work to pay twice as much.
         assert!(!notes.contains("proof of work for"), "{notes}");
     }
 
-    // One nonce in five leaves too little for five offers.
+    // One nonce in four leaves too little for six offers.
     let lucky = (0..20).find_map(|_| {
         let mut answer = Answer::unlocks(20, 20);
         let (pool, notes) = answer.momentum(start);
         assert!(difficulty(&pool[0]) >= 20 * 1_500, "{notes}");
         let (nonce, data) = work(&answer.bob, &pool[0]);
         let worth = pow::Work::on(nonce, &data).difficulty;
-        let enough = worth >= difficulty(&pool[0]) + 5 * 1_500;
+        let enough = worth >= difficulty(&pool[0]) + 6 * 1_500;
         enough.then_some((answer, pool))
     });
     let (mut answer, first) = lucky.expect("a block keeps back some of its work");
@@ -1153,9 +1170,58 @@ fn an_unlock_that_waits_for_no_reason_is_offered_again() {
     for second in 1..=46 {
         let (pool, notes) = answer.momentum(start + second);
         let paid = (fused(&pool[0]), difficulty(&pool[0]));
-        let work = difficulty(&first[0]) + offers(second) * 1_500;
+        let work = difficulty(&first[0]) + offers(HURRIED, second) * 1_500;
         assert_eq!(paid, (20, work), "{notes}");
         assert_eq!(pool[0]["nonce"], first[0]["nonce"], "{notes}");
+    }
+}
+
+/// The node drops one block after the other, and Bob has signed his Create again
+/// once already. So the next one waits until a momentum is near, but for two of
+/// them at most: here they come faster than one in ten seconds.
+#[test]
+fn a_block_waits_for_two_momentums_at_most_after_a_drop() {
+    let swap = swap();
+    let (mut bob, at) = create_waits(&swap);
+    let mut waits = Vec::new();
+    let mut second = 0;
+    for _ in 0..3 {
+        forget_sends(&swap, Role::Bob);
+        let before = last_send(&bob).hash;
+        let since = second;
+        while last_send(&bob).hash == before {
+            second += 1;
+            {
+                let mut node = swap.node.lock().unwrap();
+                node.now = (at + second) as u64;
+                node.momentum += 1;
+            }
+            bob.round(at + second).unwrap();
+        }
+        waits.push(second - since);
+        // It is there, so the next drop is the first in a row.
+        bob.round(at + second).unwrap();
+    }
+    assert_eq!(waits, [3, 3, 3], "{:?}", bob.take_notes());
+}
+
+/// The contract goes by the time of the momentums. Bob's clock is a quarter of an
+/// hour behind that, and his Unlock does not wait for longer because of it.
+#[test]
+fn an_unlock_goes_by_the_time_that_the_chain_has_left() {
+    let mut answer = Answer::unlocks(21_000, 10_000_000);
+    let start = answer.reclaims - 50;
+    for second in 0..=46 {
+        {
+            let mut node = answer.node.lock().unwrap();
+            node.now = (start + second) as u64;
+            node.momentum += 1;
+        }
+        answer.bob.pace = None;
+        let _ = answer.bob.round(start + second - 900);
+        let paid = fused(&answer.node.lock().unwrap().pool[0]);
+        let notes = answer.bob.take_notes();
+        assert_eq!(paid, 9_958_000 + offers(HURRIED, second), "{notes:?}");
     }
 }
 
@@ -1175,7 +1241,8 @@ fn a_create_that_waits_for_no_reason_is_offered_again() {
     for second in 1..=30 {
         swap.node.lock().unwrap().refuses = second == 15;
         let refused = u64::from(second >= 15);
-        assert_eq!(paid(second, &mut bob), offers(second) - refused, "{second}");
+        let due = offers(OFFERS, second);
+        assert_eq!(paid(second, &mut bob), due - refused, "{second}");
     }
     forget_sends(&swap, Role::Bob);
     let after: Vec<_> = (31..=38).map(|second| paid(second, &mut bob)).collect();

@@ -34,7 +34,10 @@
 //! - **The pool** (`internal/chain/account_pool.go`). It refuses a block below
 //!   the price, unless that takes the place of another one. From a peer it takes
 //!   one that pays the price of the momentum before. After 360 momentums without
-//!   a confirmed block of an account it forgets what waits of that.
+//!   a confirmed block of an account it forgets what waits of that. When it is
+//!   full, it forgets what waits of the account that came first, for each new
+//!   one. So while others fill it ([`Nom::fill_pools`]), what waits of an
+//!   account is gone once as many others have come as it has room for.
 //!
 //! All plasma is a thousandth of go-zenon's, and so is the proof of work.
 
@@ -395,6 +398,8 @@ struct Node {
 /// What go-zenon-v1 remembers of an account with blocks that wait.
 #[derive(Clone, Copy)]
 struct Waits {
+    /// When the first of them came in, in milliseconds.
+    came: i64,
     /// The lowest of them, and the height of the chain when it became that.
     lowest: Hash,
     since: u64,
@@ -404,8 +409,9 @@ struct Waits {
 }
 
 impl Waits {
-    fn new(lowest: &Block, since: u64) -> Self {
+    fn new(lowest: &Block, since: u64, came: i64) -> Self {
         Self {
+            came,
             lowest: lowest.hash,
             since,
             offered: 0,
@@ -526,7 +532,7 @@ impl Node {
     /// What go-zenon-v1 does once it has come to a new momentum: it forgets what
     /// has waited for too long, and returns what it offers to its peers again.
     /// Nothing if it is the original node.
-    fn looks_at_its_pool(&mut self) -> (Vec<Rc<Block>>, u32) {
+    fn looks_at_its_pool(&mut self, now: i64) -> (Vec<Rc<Block>>, u32) {
         let (height, prices) = (self.head().height, self.head().prices);
         let Some(accounts) = &mut self.v1 else {
             return (Vec::new(), 0);
@@ -537,10 +543,11 @@ impl Node {
             if *account == PTLC_CONTRACT {
                 return true;
             }
-            let new = Waits::new(&waiting[0], height);
+            let new = Waits::new(&waiting[0], height, now);
             let waits = accounts.entry(*account).or_insert(new);
             if waits.lowest != waiting[0].hash {
-                *waits = new;
+                let came = waits.came;
+                *waits = Waits { came, ..new };
             }
             // A branch with fewer momentums can have come in between.
             let waited = height.saturating_sub(waits.since);
@@ -569,10 +576,26 @@ impl Node {
         });
         (again, forgotten)
     }
+
+    /// go-zenon-v1 forgets what waits of each account that came in before
+    /// `then`, to make room for others. Returns of how many.
+    fn makes_room(&mut self, then: i64) -> u32 {
+        let Some(accounts) = &self.v1 else {
+            return 0;
+        };
+        let before = self.pool.len();
+        self.pool.retain(|account, _| {
+            let waits = accounts.get(account);
+            *account == PTLC_CONTRACT || waits.is_none_or(|waits| waits.came > then)
+        });
+        (before - self.pool.len()) as u32
+    }
 }
 
 enum Event {
     Slot,
+    /// Others have sent their blocks to the nodes for another second.
+    Others,
     Blocks {
         to: usize,
         from: usize,
@@ -638,6 +661,11 @@ pub(super) struct Nom {
     pub(super) passed_on: u32,
     pub(super) offered_again: u32,
     pub(super) forgotten: u32,
+    /// While others fill the pools: how many milliseconds it takes until as many
+    /// of them have come as go-zenon-v1 has room for. And of how many accounts it
+    /// forgot what waited, for that.
+    fills_in: Option<i64>,
+    pub(super) pushed_out: u32,
 }
 
 impl Nom {
@@ -697,6 +725,8 @@ impl Nom {
             passed_on: 0,
             offered_again: 0,
             forgotten: 0,
+            fills_in: None,
+            pushed_out: 0,
         };
         nom.schedule((now / SLOT + 1) * SLOT, Event::Slot);
         nom
@@ -705,6 +735,22 @@ impl Nom {
     /// From now on, this node is go-zenon-v1.
     pub(super) fn renew(&mut self, node: usize) {
         self.nodes[node].v1 = Some(BTreeMap::new());
+    }
+
+    /// From now on, others fill a pool within so many milliseconds, again and
+    /// again. Or they stop.
+    pub(super) fn fill_pools(&mut self, within: Option<i64>) {
+        self.fills_in = within;
+        self.schedule(self.now + 1_000, Event::Others);
+    }
+
+    fn push_out(&mut self) {
+        let Some(fills_in) = self.fills_in else {
+            return;
+        };
+        for node in &mut self.nodes {
+            self.pushed_out += node.makes_room(self.now - fills_in);
+        }
     }
 
     fn schedule(&mut self, at: i64, event: Event) {
@@ -755,8 +801,15 @@ impl Nom {
             }
             match event {
                 Event::Slot => {
+                    self.push_out();
                     self.slot(at);
                     self.schedule(at + SLOT, Event::Slot);
+                }
+                Event::Others => {
+                    self.push_out();
+                    if self.fills_in.is_some() {
+                        self.schedule(at + 1_000, Event::Others);
+                    }
                 }
                 Event::Blocks { to, from, blocks } => {
                     if self.connected(to, from) {
@@ -1391,7 +1444,7 @@ impl Nom {
     }
 
     fn look_at_pool(&mut self, node: usize) {
-        let (blocks, forgotten) = self.nodes[node].looks_at_its_pool();
+        let (blocks, forgotten) = self.nodes[node].looks_at_its_pool(self.now);
         self.forgotten += forgotten;
         if blocks.is_empty() {
             return;
@@ -1490,12 +1543,16 @@ impl Nom {
             }
         }
         let waiting = self.nodes[node].pool.entry(block.account).or_default();
+        let is_first = waiting.is_empty();
         waiting.truncate(place);
         waiting.push(Rc::clone(block));
         let at = &mut self.nodes[node];
         let height = at.head().height;
         if let Some(accounts) = at.v1.as_mut().filter(|_| place == 0) {
-            accounts.insert(block.account, Waits::new(block, height));
+            // A block that takes the place of another one does not come later.
+            let before = accounts.get(&block.account).filter(|_| !is_first);
+            let came = before.map_or(self.now, |waits| waits.came);
+            accounts.insert(block.account, Waits::new(block, height, came));
         }
         if node == 0 && self.hoards && self.shuns == Some(block.account) {
             self.hoard.push(Rc::clone(block));
@@ -1857,6 +1914,42 @@ fn a_new_node_forgets_what_waits_for_an_hour() {
     }
     assert_eq!(offered[..6], [2, 5, 11, 23, 47, 71]);
     assert_eq!(offered.len(), OFFERS as usize);
+}
+
+/// While others fill its pool, a go-zenon-v1 node forgets a block once as many
+/// of them have come as it has room for, whatever that pays. One that takes its
+/// place does not come later. The original node has no such limit.
+#[test]
+fn a_new_node_makes_room_in_a_full_pool() {
+    for new in [false, true] {
+        let mut nom = still(1, 1);
+        if new {
+            nom.renew(0);
+        }
+        let user = user(&mut nom, 1, 1_000);
+        nom.fill_pools(Some(5_000));
+        let start = nom.now;
+        send(&mut nom, 0, &user, NOTHING, 100).unwrap();
+        nom.advance(start + 3_000);
+        let first = Rc::clone(&nom.nodes[0].waiting(&user.address())[0]);
+        let more = Block {
+            fused: 1_000,
+            ..(*first).clone()
+        };
+        nom.take(0, &more.sealed()).unwrap();
+        nom.advance(start + 4_999);
+        assert_eq!(nom.blocks(0, &user.address()), 1);
+        nom.advance(start + 5_000);
+        assert_eq!(nom.blocks(0, &user.address()), usize::from(!new));
+        assert_eq!(nom.pushed_out, u32::from(new));
+
+        nom.fill_pools(None);
+        if new {
+            send(&mut nom, 0, &user, NOTHING, 100).unwrap();
+        }
+        nom.advance(start + 60_000);
+        assert_eq!(nom.blocks(0, &user.address()), 1);
+    }
 }
 
 /// A node changes to a longer branch, not to one of the same length, and

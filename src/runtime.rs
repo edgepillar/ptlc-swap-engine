@@ -159,6 +159,8 @@ struct Loose {
     /// The chain's height when the node was first seen to hold it, or one whose
     /// place it took.
     first: Option<u64>,
+    /// How many blocks in a row, this one included, took the place of another.
+    turns: u32,
 }
 
 impl Loose {
@@ -169,6 +171,7 @@ impl Loose {
             held_at: None,
             offers: 0,
             first: None,
+            turns: 0,
         }
     }
 }
@@ -187,6 +190,8 @@ struct Attempt {
     lost: u32,
     /// How often in a row the node did not hold it when it was to go out.
     missed: u32,
+    /// The chain's height when it was first time for another one.
+    missed_at: Option<u64>,
     /// The answer to its first publication was lost.
     unanswered: bool,
     /// The chain's height when the node was first seen to hold it, or when
@@ -202,6 +207,9 @@ struct Attempt {
     /// The chain's height when the node was first seen to hold a block of this
     /// send since a momentum last had one. This outlives the block.
     first: Option<u64>,
+    /// How many blocks of this send took the place of another, which waited or
+    /// which the node had dropped. This count outlives the block.
+    turns: u32,
 }
 
 impl Attempt {
@@ -212,11 +220,13 @@ impl Attempt {
             refused: 0,
             lost: 0,
             missed: 0,
+            missed_at: None,
             unanswered: false,
             held_at: None,
             refused_bids: 0,
             offers: 0,
             first: None,
+            turns: 0,
         }
     }
 
@@ -640,6 +650,8 @@ pub struct Runtime<T: Transport> {
     work_budget: Duration,
     /// How the current block of each journaled NoM send fared.
     attempts: Vec<Attempt>,
+    /// When the momentums come, once a block of this party has waited.
+    pace: Option<outbid::Pace>,
     /// The least that this party's Unlock has to be able to pay before the
     /// party commits to the swap, and what it could pay when last noted.
     min_unlock_price: u64,
@@ -859,6 +871,7 @@ impl<T: Transport> Runtime<T> {
             tip: None,
             started: clock(),
             attempts: Vec::new(),
+            pace: None,
             min_unlock_price: 0,
             noted_unlock_price: None,
             underpay: false,
@@ -2117,7 +2130,8 @@ impl<T: Transport> Runtime<T> {
         if let Some(limit) = limit
             && best.difficulty < asked
         {
-            best = best.max(self.search(&data, asked, limit.min(self.work_left))?);
+            let limit = self.search_in_time(limit.min(self.work_left));
+            best = best.max(self.search(&data, asked, limit)?);
             // What the nodes say comes before the next search.
             self.work_left = Duration::ZERO;
         }
@@ -2431,6 +2445,7 @@ impl<T: Transport> Runtime<T> {
                 Delivery::Accepted => {
                     attempt.refused = 0;
                     attempt.missed = 0;
+                    attempt.missed_at = None;
                     if held.is_none() {
                         return Ok(false);
                     }
@@ -2449,8 +2464,17 @@ impl<T: Transport> Runtime<T> {
         attempt.missed += 1;
         attempt.held_at = None;
         attempt.offers = 0;
-        let ready = attempt.missed >= attempt.replace_after();
+        let (ready, turns) = (attempt.missed >= attempt.replace_after(), attempt.turns);
         if !ready || !self.ready_to_prepare(Some(intent))? {
+            return Ok(false);
+        }
+        // If another one was lost before, when it goes out matters: this one waits
+        // until the next momentum is near, but for no more than two of them.
+        let head = self.nodes.nom()?.frontier_momentum()?;
+        let is_early = self.look_at(&head, turns);
+        let attempt = self.attempt(intent, old);
+        let since = *attempt.missed_at.get_or_insert(head.height);
+        if refused == 0 && is_early && head.height < since.saturating_add(2) {
             return Ok(false);
         }
         if matches!(publish, Publish::Create { .. }) {
@@ -2524,6 +2548,7 @@ impl<T: Transport> Runtime<T> {
             }
         } else {
             attempt.lost = lost + 1;
+            attempt.turns += 1;
         }
         Ok(changed)
     }
@@ -2576,6 +2601,7 @@ impl<T: Transport> Runtime<T> {
                 refused_bids: attempt.refused_bids,
                 offers: attempt.offers,
                 first: attempt.first,
+                turns: attempt.turns,
                 ..Attempt::new(intent, block)
             };
         }
