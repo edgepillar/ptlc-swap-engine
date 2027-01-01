@@ -1721,17 +1721,20 @@ fn alice_keeps_t_while_no_pillar_is_a_peer_of_her_node() {
         let own = swap.agreement.alice.account;
         let trial = client.frontier_account_block(&own).unwrap().unwrap();
         assert!(trial.confirmation.is_none());
-        // Four momentums, and none has it.
+        // Four momentums, and none has it. She counts them from the round in
+        // which she saw the trial at her node, and several can come at once
+        // after the split. So she may say it a little later.
         let height = client.frontier_momentum().unwrap().height;
-        while client.frontier_momentum().unwrap().height < height + 4 {
-            assert!(unix_now() < latest, "the node does not follow the chain");
+        while client.frontier_momentum().unwrap().height < height + 4
+            || noted("alice: no momentum has taken trial").is_none()
+        {
+            assert!(unix_now() < latest, "she does not see that it waits");
             attempt("alice", &mut swap.alice);
             attempt("bob", &mut bob);
             sleep(POLL);
         }
         let top = client.frontier_account_block(&own).unwrap().unwrap();
         assert!(top.confirmation.is_none() && top.height == trial.height);
-        assert!(noted("alice: no momentum has taken trial").is_some());
         assert_eq!(noted("alice: prepared UnlockShort"), None);
     }
     drop(split);
