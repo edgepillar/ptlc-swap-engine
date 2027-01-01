@@ -1967,8 +1967,9 @@ fn a_second_node_shows_bob_the_unlock() {
 /// would show Bob `t` for an entry that no longer exists. She keeps it back,
 /// although her runtime was not running when it happened.
 ///
-/// The parties' node is on the side of the split with one of the three
-/// pillars. That pillar stops once it has confirmed both Creates as deep as
+/// The parties' node is on the side of the split with two of the three
+/// pillars: on a branch that one of them makes alone, neither party would give
+/// anything. Both pillars stop once they have confirmed both Creates as deep as
 /// agreed, so the other side gets ahead.
 #[test]
 #[ignore = "splits a local go-zenon devnet; see the module documentation"]
@@ -1990,7 +1991,10 @@ fn alice_keeps_t_after_a_deep_reorganization() {
     let deadline = swap.agreement.alice_unlock_deadline();
     let client = client();
 
-    let split = Split::new(2);
+    // The pillar that is alone keeps the last of the nodes for a peer.
+    let here = [1, 2, 3];
+    let pairs = [0, 4].map(|there| here.map(|node| (there.min(node), there.max(node))));
+    let split = Split::between(pairs.into_iter().flatten().collect());
     swap.alice.withhold(Intent::UnlockShort);
     let mut bob = fund_both(&mut swap);
     let unlocks = |action: &Action| match action {
@@ -2013,7 +2017,7 @@ fn alice_keeps_t_after_a_deep_reorganization() {
         (create.hash, create.confirmation.unwrap())
     });
     drop((swap.alice, bob));
-    let still = Paused::new(NODES[2]);
+    let still = [1, 2].map(|pillar| Paused::new(NODES[pillar]));
     while height(NODES[0]) < client.frontier_momentum().unwrap().height + 2 {
         assert!(unix_now() < deadline, "the other side did not get ahead");
         sleep(POLL);
@@ -2038,7 +2042,9 @@ fn alice_keeps_t_after_a_deep_reorganization() {
         unix_now(),
     )
     .unwrap();
-    for _ in 0..5 {
+    // One pillar alone has made the newest momentums, and she waits for that first.
+    while noted("alice: holding UnlockShort: momentum ").is_none() {
+        assert!(unix_now() < deadline, "Alice did not see what is gone");
         attempt("alice", &mut alice);
         sleep(POLL);
     }
@@ -2047,7 +2053,7 @@ fn alice_keeps_t_after_a_deep_reorganization() {
         unix_now() < deadline,
         "her deadline alone would keep it back"
     );
-    let held = noted("alice: holding UnlockShort: ").expect("Alice says why she waits");
+    let held = noted("alice: holding UnlockShort: momentum ").unwrap();
     assert!(held.contains("a reorganization deeper"), "{held}");
     assert_eq!(noted("alice: prepared UnlockShort"), None);
     for (create, _) in &creates {

@@ -621,11 +621,16 @@ fn a_create_that_the_chain_never_took_leaves_nothing_to_do() {
         };
         assert!(!over.actions().iter().any(of_the_leg), "{role:?}");
 
-        // The same if the entry has not been seen. But a Create that is not confirmed
+        // The same if only one of the two has counted. But without either, the Create
         // goes out again, and an entry that is gone was there.
-        let mut unseen = advanced(role, steps - 2);
-        assert_eq!(unseen.apply(&lapsed(from), from), Ok(true));
-        assert_eq!(end(&unseen), LegEnd::NotFunded);
+        let unseen = advanced(role, steps - 2);
+        let mut unconfirmed = advanced(role, steps - 3);
+        let seen = path(role).swap_remove(steps - 2).0;
+        assert_eq!(unconfirmed.apply(&seen, from), Ok(true));
+        for mut half in [unseen, unconfirmed] {
+            assert_eq!(half.apply(&lapsed(from), from), Ok(true));
+            assert_eq!(end(&half), LegEnd::NotFunded);
+        }
         let mut taken = live;
         taken.apply(&gone(leg), from).unwrap();
         for mut other in [advanced(role, steps - 3), taken] {

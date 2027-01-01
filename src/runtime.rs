@@ -1874,9 +1874,10 @@ impl<T: Transport> Runtime<T> {
     /// Once she has his entry, or can have it no more, nothing is left to wait for. In
     /// v1a he needs what the message has to read `t`, and a process that starts from an
     /// older copy of his directory has not made it yet. She may have taken the entry
-    /// right before it expired.
+    /// right before it expired. By the chain's clock, since his own can be hours ahead.
     fn may_invite_unlock(&mut self, now: i64) -> bool {
-        let is_over = now >= reclaim_from(&self.terms, LegId::Short);
+        let over = reclaim_from(&self.terms, LegId::Short);
+        let is_over = self.newest().is_ok_and(|head| head.time >= over);
         if is_over || self.session().summary().short == LegEnd::Redeemed {
             return true;
         }
@@ -2937,16 +2938,20 @@ impl<T: Transport> Runtime<T> {
     /// Record that the chain never took our Create of entry `id`, if that is so and can
     /// no longer change. Returns whether it is.
     ///
-    /// The session has the Create confirmed, from a branch that the node has given up,
-    /// so it does not go out again. Nothing of ours is in the contract then, and no
+    /// The session has the Create confirmed, or the entry live, from a branch that the
+    /// node has given up, so the Create does not go out again. Nothing of ours is in the contract then, and no
     /// Reclaim would ever find anything. This goes by the same momentum as
     /// [`Runtime::judge_lapse`], and looks for the Create only after that was read.
     fn was_never_made(&mut self, leg: LegId, id: &Hash, now: i64) -> Result<bool, RuntimeError> {
         let create = Publish::Create { leg }.intent();
+        let goes_out = |action: &Action| matches!(action, Action::Publish(publish) if publish.intent() == create);
         let mut sends = self.journal.prepared_sends().iter();
-        let Some(send) = sends.find(|send| send.intent == create && send.confirmed) else {
+        let Some(send) = sends.find(|send| send.intent == create) else {
             return Ok(false);
         };
+        if self.session().actions().iter().any(goes_out) {
+            return Ok(false);
+        }
         let from = reclaim_from(&self.terms, leg);
         let sure = self.newest_sure()?.filter(|(_, time)| *time >= from);
         let Some((_, momentum_timestamp)) = sure else {

@@ -203,7 +203,7 @@ Bob: long not taken, short open (agreement 6c1c...)
 - `open` and `not taken` are both normal until the end. What has ended is `redeemed` or `reclaimed`.
 - If `run:` says `STOPPED, with funds at stake`, start `run` now, and ask questions later.
 
-A swap in which both are quick takes about a minute, and a few more without fused QSR.
+A swap in which both are quick takes about two minutes, and a few more without fused QSR. The last of them goes by after both have been paid: `run` ends once that is certain to stay.
 
 ## 7. Afterwards
 

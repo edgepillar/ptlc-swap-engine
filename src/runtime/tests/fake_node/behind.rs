@@ -607,7 +607,8 @@ fn a_slow_branch_gives_no_unlock_up() {
 /// Only a branch that the node has given up had his Create, and his journal has it
 /// confirmed. Once his entry has expired, no chain can take that Create any more, and
 /// he waits for nothing. He goes by a chain that most pillars make, as it is at the
-/// same moment.
+/// same moment. The same holds if his journal has only the entry, and not if it has
+/// neither: then the Create goes out again.
 #[test]
 fn a_create_that_the_chain_never_took_ends_the_leg() {
     let from = bitcoin_agreement().reclaim_from();
@@ -615,15 +616,19 @@ fn a_create_that_the_chain_never_took_ends_the_leg() {
         let swap = Swap::new(bitcoin_agreement());
         let at = swap.early();
         let id = swap.bob_creates(at);
-        swap.entry_is_live(id, at + 1, at + 1);
+        match there {
+            "nothing but a sent Create" => {}
+            "nothing but a seen entry" => swap.bob_has_seen_entry(id, at + 1),
+            _ => swap.entry_is_live(id, at + 1, at + 1),
+        }
         let id = encode::hex(&id);
         {
             let mut node = swap.node.lock().unwrap();
-            if there != "entry" {
-                node.entries.remove(&id).unwrap();
+            if there != "the entry" {
+                node.entries.remove(&id);
             }
-            if there != "block" {
-                node.blocks.remove(&id).unwrap();
+            if there != "the block" {
+                node.blocks.remove(&id);
             }
         }
         let mut bob = swap.start(Role::Bob).unwrap();
@@ -632,16 +637,20 @@ fn a_create_that_the_chain_never_took_ends_the_leg() {
         let _ = bob.round(now);
         let is_told = noted(&mut bob, "was only in a branch that the node has given up");
         let short = bob.session().summary().short;
-        assert_eq!(is_told, short == LegEnd::NotFunded, "{short:?}");
+        // The contract pays back one that goes out again, and that ends the leg too.
+        let not_funded = is_told || there == "nothing but a sent Create";
+        assert_eq!(short == LegEnd::NotFunded, not_funded, "{short:?} {there}");
         is_told
     };
     for (now, twelve_took, there, expected) in [
-        (from + 360, 120, "", true),
-        (from + 359, 120, "", false),
-        (from + 720, 240, "", true),
-        (from + 732, 244, "", false),
-        (from + 360, 120, "block", false),
-        (from + 360, 120, "entry", false),
+        (from + 360, 120, "nothing", true),
+        (from + 359, 120, "nothing", false),
+        (from + 720, 240, "nothing", true),
+        (from + 732, 244, "nothing", false),
+        (from + 360, 120, "the block", false),
+        (from + 360, 120, "the entry", false),
+        (from + 360, 120, "nothing but a seen entry", true),
+        (from + 360, 120, "nothing but a sent Create", false),
     ] {
         let given = is_over(now, twelve_took, there);
         assert_eq!(given, expected, "{} {twelve_took} {there}", now - from);

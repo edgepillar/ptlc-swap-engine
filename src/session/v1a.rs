@@ -315,11 +315,13 @@ impl Funded {
             && (self.create.confirmed_from(expiry) || self.create.lapsed)
     }
 
-    /// The Create was confirmed, and its entry may have been there, in a branch that
-    /// the node has given up. The chain never took it, and it is too late now: see
+    /// The Create was confirmed, or its entry was there, in a branch that the node has
+    /// given up. The chain never took it, and it is too late now: see
     /// [`Event::Lapsed`].
     pub(super) fn never_made(&mut self, timestamp: i64, from: i64) -> Result<(), Fault> {
-        if self.create.confirmed.is_none() || self.presence == Presence::Gone {
+        // Otherwise the Create still goes out.
+        let counted = self.create.confirmed.is_some() || self.presence == Presence::Live;
+        if !counted || self.presence == Presence::Gone {
             return Err(Fault::Unrequested);
         }
         self.create.lapse(timestamp, from)?;

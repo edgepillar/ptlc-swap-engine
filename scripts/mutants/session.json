@@ -422,14 +422,14 @@
   {
    "id": "F1 a Create never confirmed taken for one that the chain never took",
    "file": "src/session/v1a.rs",
-   "old": "        if self.create.confirmed.is_none() || self.presence == Presence::Gone {\n",
+   "old": "        if !counted || self.presence == Presence::Gone {\n",
    "new": "        if self.presence == Presence::Gone {\n"
   },
   {
    "id": "F2 an entry that is gone taken for one that never was",
    "file": "src/session/v1a.rs",
-   "old": "        if self.create.confirmed.is_none() || self.presence == Presence::Gone {\n",
-   "new": "        if self.create.confirmed.is_none() {\n"
+   "old": "        if !counted || self.presence == Presence::Gone {\n",
+   "new": "        if !counted {\n"
   },
   {
    "id": "F3 an entry that never was still waited for",
@@ -442,6 +442,12 @@
    "file": "src/session/v1a.rs",
    "old": "        self.create.lapse(timestamp, from)?;\n        self.presence = Presence::Unseen;\n",
    "new": "        self.create.lapse(timestamp, from)?;\n"
+  },
+  {
+   "id": "F5 an entry that was seen without its Create confirmed waited for",
+   "file": "src/session/v1a.rs",
+   "old": "        let counted = self.create.confirmed.is_some() || self.presence == Presence::Live;\n",
+   "new": "        let counted = self.create.confirmed.is_some();\n"
   }
  ]
 }

@@ -251,6 +251,36 @@ fn a_node_that_is_cut_off_keeps_no_refunded_alice() {
     assert_eq!(summary.long, LegEnd::Reclaimed);
 }
 
+/// Bob's computer goes down right after his Create, and starts ten minutes later with
+/// a clock that is hours ahead. His node finds no peer. By that clock nobody can unlock
+/// his entry any more. Had he told Alice of it then, she could have, and his node would
+/// not have shown him that.
+#[test]
+fn a_wrong_clock_gives_no_entry_away() {
+    for v1b in [false, true] {
+        let mut run = swap(v1b);
+        assert!(run.until(|run| run.noted(Role::Bob, "prepared CreateShort")));
+        let bob = &mut run.processes[Role::Bob as usize];
+        bob.runtime = None;
+        let now = run.world.borrow().now();
+        let starts = now + 11 * MINUTE;
+        bob.next = starts;
+        {
+            let mut world = run.world.borrow_mut();
+            let until = 1_000 * world.plan.end - 20 * MINUTE;
+            let cut_off = Fault::NodeCutOff(Role::Bob);
+            world.faults.push((now + MINUTE, until, cut_off, false));
+            let wrong = (starts, starts + MINUTE, Role::Bob, 3 * HOUR);
+            world.plan.clocks.push(wrong);
+        }
+        run.go();
+        assert!(run.noted(Role::Bob, "holding the message about our entry"));
+        assert!(!run.processes[Role::Bob as usize].lost, "{v1b}");
+        let legs = run.legs(Role::Bob);
+        assert_eq!((legs.unlocked, legs.reclaimed), (0, 1), "{v1b}");
+    }
+}
+
 /// Alice's clock is a day ahead when she says that she has funded, and that
 /// message is lost. Once the clock is right, it goes out again within a minute, and
 /// not only when the clock has caught up.

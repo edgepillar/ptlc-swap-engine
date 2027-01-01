@@ -932,10 +932,10 @@
    "new": "        if self.session().summary().short == LegEnd::Redeemed {\n"
   },
   {
-   "id": "RG155 Bob tells Alice of his entry ten seconds before it is over",
+   "id": "RG155 Bob tells Alice of his entry by a clock that is ahead",
    "file": "src/runtime.rs",
-   "old": "        let is_over = now >= reclaim_from(&self.terms, LegId::Short);\n",
-   "new": "        let is_over = now + 10 >= reclaim_from(&self.terms, LegId::Short);\n"
+   "old": "        let is_over = self.newest().is_ok_and(|head| head.time >= over);\n",
+   "new": "        let is_over = now >= over;\n"
   },
   {
    "id": "RG156 a Create that the chain never took waited for",
@@ -946,8 +946,8 @@
   {
    "id": "RG157 a Create that was not confirmed yet given up",
    "file": "src/runtime.rs",
-   "old": "send.intent == create && send.confirmed) else {\n",
-   "new": "send.intent == create) else {\n"
+   "old": "        if self.session().actions().iter().any(goes_out) {\n            return Ok(false);\n        }\n",
+   "new": "        let _ = goes_out;\n"
   },
   {
    "id": "RG158 a Create given up by a momentum from before the expiry",
@@ -966,6 +966,12 @@
    "file": "src/runtime/nodes.rs",
    "old": "pub(super) const SURE: u64 = 36;\n",
    "new": "pub(super) const SURE: u64 = 35;\n"
+  },
+  {
+   "id": "RG161 Bob tells Alice of his entry ten seconds before it is over",
+   "file": "src/runtime.rs",
+   "old": "        let is_over = self.newest().is_ok_and(|head| head.time >= over);\n",
+   "new": "        let is_over = self.newest().is_ok_and(|head| head.time + 10 >= over);\n"
   }
  ]
 }
