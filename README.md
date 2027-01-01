@@ -33,7 +33,7 @@ GO_ZENON=$HOME/go-zenon make demo-v1b
 
 The first swaps NoM for NoM, and the second NoM for bitcoin, on regtest.
 
-A demo takes about three minutes, and longer the first time, when it builds the devnet too. You need Rust 1.90 or later, Go, Docker with its `compose` plugin, `python3`, `curl` and, for v1b, Bitcoin Core 28.0 or later. The go-zenon checkout has to be on the branch `dev-0.0.x`, the original node, which has the devnet. It was called `dev` until the end of 2026. `main` and `dev` hold another node now, `go-zenon-v1`, on which the engine has not been tried yet.
+A demo takes about three minutes, and longer the first time, when it builds the devnet too. You need Rust 1.90 or later, Go, Docker with its `compose` plugin, `python3`, `curl` and, for v1b, Bitcoin Core 28.0 or later. The go-zenon checkout has to be on the branch `dev-0.0.x`, the original node, which has the devnet. It was called `dev` until the end of 2026. `main` and `dev` hold another node now, `go-zenon-v1`. The engine runs on both: `docs/LIVE_TESTS.md` says how to put the new one into the devnet.
 
 `docs/DEVNET_SWAP.md` takes you through the same swap step by step, also with the two parties on different hosts. It says what to do when something goes wrong, too.
 
@@ -50,7 +50,7 @@ A demo takes about three minutes, and longer the first time, when it builds the 
 
 - **Models of both chains** run whole swaps with random delays, crashes and reorganizations. No run may leave a party paying without being paid. Each pull request runs 20,000 swaps of each of three models.
 - **A simulated world** runs whole swaps of both profiles between two real engines, on a model of the NoM network with its nodes, pillars and contract, and one of a Bitcoin network with a miner and a fee market. Processes are killed, nodes fail or hang, branches lose as deep as the agreement allows and calls get lost, often several at once and when it matters most. Each pull request runs 8,000 swaps there, and 4,000 more in which one party runs no engine and does what it likes: it funds and says what was not agreed, waits until the last second, spends its coins twice and babbles. It may write the terms as far as its peer's limits let it, and have a pillar or some of the miners on its side.
-- **Live tests** run swaps on a go-zenon devnet and Bitcoin Core regtest every night, with nodes that fail, a devnet that splits, and momentums that are full.
+- **Live tests** run swaps on a devnet of each of go-zenon's two nodes and on Bitcoin Core regtest every night, with nodes that fail, a devnet that splits, and momentums that are full.
 - **A kill harness** kills each party at every journal write of a swap and restarts it.
 - **Mutation sweeps** put 1,240 single faults into the engine's checks. The tests catch all but 13, and `docs/MUTATION.md` says why those are left. CI puts them all in again in each week that changed something.
 
