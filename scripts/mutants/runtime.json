@@ -934,8 +934,8 @@
   {
    "id": "RG155 Bob tells Alice of his entry by a clock that is ahead",
    "file": "src/runtime.rs",
-   "old": "        let is_over = self.newest().is_ok_and(|head| head.time >= over);\n",
-   "new": "        let is_over = now >= over;\n"
+   "old": "        let is_over = is_v1a && self.newest().is_ok_and(|head| head.time >= over);\n",
+   "new": "        let is_over = is_v1a && now >= over;\n"
   },
   {
    "id": "RG156 a Create that the chain never took waited for",
@@ -970,8 +970,14 @@
   {
    "id": "RG161 Bob tells Alice of his entry ten seconds before it is over",
    "file": "src/runtime.rs",
-   "old": "        let is_over = self.newest().is_ok_and(|head| head.time >= over);\n",
-   "new": "        let is_over = self.newest().is_ok_and(|head| head.time + 10 >= over);\n"
+   "old": "        let is_over = is_v1a && self.newest().is_ok_and(|head| head.time >= over);\n",
+   "new": "        let is_over = is_v1a && self.newest().is_ok_and(|head| head.time + 10 >= over);\n"
+  },
+  {
+   "id": "RG164 Bob tells Alice of an entry that has expired in v1b too",
+   "file": "src/runtime.rs",
+   "old": "        let is_v1a = matches!(self.terms, Terms::V1a(_));\n",
+   "new": "        let is_v1a = true;\n"
   }
  ]
 }

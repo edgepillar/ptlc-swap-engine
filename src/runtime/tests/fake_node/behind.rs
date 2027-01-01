@@ -539,6 +539,25 @@ fn a_branch_that_few_pillars_make_is_not_the_chain() {
     assert!(!swap.alice_told(id));
 }
 
+/// In v1b, Bob needs nothing of that message to read `t`. So it also waits for the node
+/// once his entry has expired.
+#[test]
+fn a_v1b_message_waits_for_the_node_also_after_the_expiry() {
+    for took in [241, 240] {
+        let swap = Swap::new(bitcoin_agreement());
+        let at = swap.early();
+        let id = swap.bob_creates(at);
+        swap.bob_has_seen_entry(id, at + 1);
+        swap.entry_exists(id, at + 1);
+        let late = swap.late();
+        slow(&swap.node, late, took);
+        let mut bob = swap.start_at(Role::Bob, late).unwrap();
+        let _ = bob.round(late);
+        let held = noted(&mut bob, "holding the message about our entry");
+        assert_eq!((held, swap.alice_told(id)), (took == 241, took == 240));
+    }
+}
+
 /// What such a branch confirms can all be gone once the node is back on the chain.
 /// So his Create does not count there. Once it has expired, he waits for that no
 /// more: Alice may have his entry, and then he has to answer.

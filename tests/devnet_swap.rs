@@ -1978,7 +1978,7 @@ fn alice_keeps_t_after_a_deep_reorganization() {
     lock(&NOTES).clear();
     all_together();
     let mut swap = propose_with(Windows {
-        short_after: 1_200,
+        short_after: 1_500,
         long_after_short: 250,
         timing: Timing {
             confirm: 180,

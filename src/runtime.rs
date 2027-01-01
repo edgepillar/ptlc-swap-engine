@@ -1875,9 +1875,11 @@ impl<T: Transport> Runtime<T> {
     /// v1a he needs what the message has to read `t`, and a process that starts from an
     /// older copy of his directory has not made it yet. She may have taken the entry
     /// right before it expired. By the chain's clock, since his own can be hours ahead.
+    /// In v1b he needs nothing of the message, and it is of no use to her then.
     fn may_invite_unlock(&mut self, now: i64) -> bool {
         let over = reclaim_from(&self.terms, LegId::Short);
-        let is_over = self.newest().is_ok_and(|head| head.time >= over);
+        let is_v1a = matches!(self.terms, Terms::V1a(_));
+        let is_over = is_v1a && self.newest().is_ok_and(|head| head.time >= over);
         if is_over || self.session().summary().short == LegEnd::Redeemed {
             return true;
         }
