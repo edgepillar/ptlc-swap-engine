@@ -17,7 +17,7 @@ GO_ZENON=$HOME/go-zenon make demo-v1b
 git clone --branch dev-0.0.x https://github.com/zenon-network/go-zenon $HOME/go-zenon
 ```
 
-That is the original node, and the branch was called `dev` until the end of 2026. A plain clone gives `main`, which is another node since then, `go-zenon-v1`. It has the PTLC contract, but not this devnet, and the engine has not been tried on it yet. CI runs the demos on [`e4d3b59`](https://github.com/zenon-network/go-zenon/tree/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254).
+That is the original node, and the branch was called `dev` until the end of 2026. A plain clone gives `main`, which is another node since then, `go-zenon-v1`. It has the PTLC contract, but not this devnet: see [On go-zenon-v1](#on-go-zenon-v1). CI runs the demos on [`e4d3b59`](https://github.com/zenon-network/go-zenon/tree/e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254).
 
 `scripts/demo.sh` first says what is missing, if anything is. Then it:
 1. starts the devnet with `scripts/start-devnet.sh`, building the image first if it is missing. That script runs `test/devnet/up.sh fast` and waits until all five nodes have the same third momentum. A node can start without finding another one and stay where it began, so the script starts everything again if they do not. `DEMO_REUSE_DEVNET=1` keeps a devnet that is already running.
@@ -26,6 +26,19 @@ That is the original node, and the branch was called `dev` until the end of 2026
 4. runs both parties through the steps of the guide, over the directory mailbox. With `DEMO_TRANSPORT=tcp`, the parties talk over TCP on two free loopback ports instead, each with `--accept-from 127.0.0.1`. With `DEMO_TRANSPORT=call`, only Alice listens, and Bob connects to her.
 
 For v1b it also starts a private `bitcoind` on regtest, on RPC port 18643, and mines a block every two seconds. With `DEMO_BITCOIN=signet`, that node runs a private signet instead: anyone may sign its blocks (`-signetchallenge=51`, which is `OP_TRUE`), and it connects to no other node. The demo needs `docker` with its `compose` plugin, `go`, `python3`, `curl` and, for v1b, Bitcoin Core.
+
+## On go-zenon-v1
+
+go-zenon has two nodes: the original one, which gets no new development, and `go-zenon-v1`, written anew for the same chain. `scripts/devnet-image-v1.sh` puts the second into the devnet of the first:
+
+```sh
+git clone --branch main https://github.com/zenon-network/go-zenon $HOME/go-zenon-v1
+GO_ZENON=$HOME/go-zenon GO_ZENON_V1=$HOME/go-zenon-v1 scripts/devnet-image-v1.sh
+```
+
+From then on, all that this page describes runs on the new node, until `FAST=1 test/devnet/build-image.sh` in `$HOME/go-zenon` builds the image of the original one again. CI runs it at [`4afd420`](https://github.com/zenon-network/go-zenon/tree/4afd4209ddbaa46c6305c7c531cc5d06de05cd3e), which is v1.0.0-rc1. What it does in another way than the original node is in [`SAFETY.md`](SAFETY.md#known-limitations), under "Two kinds of NoM nodes".
+
+Once, by hand, three nodes of the new kind and two of the original one made up one devnet, two of its three pillars new. Three swaps settled there with one party on each kind, one of them for bitcoin. Then both kinds were asked everything that the engine asks of a node, 267 questions, about each momentum, block, account and entry of that chain. Every answer was the same. Only for five requests that the engine does not make, such as a height of zero, did the text of the error differ.
 
 ## Continuous acceptance
 
@@ -40,14 +53,14 @@ For v1b it also starts a private `bitcoind` on regtest, on RPC port 18643, and m
 All but `demos` derive the funded devnet accounts and fuse plasma. `bitcoin` and `crash` then start their own regtest node.
 
 The `Devnet acceptance` workflow runs this script on GitHub:
-- **Nightly:** every suite, and `bitcoin` a second time on Bitcoin Core 28.0, the oldest release that v1b takes (`bitcoin-oldest`).
-- **Weekly:** every suite on the tip of go-zenon's branch `dev-0.0.x`. The other runs use a pinned commit, so this shows early when a change there reaches the engine.
-- **On demand:** the suite you choose, on the pinned go-zenon or on a commit or branch you name.
-- **On a pull request that changes the engine, its live tests, the scripts or the workflow:** the demos.
+- **Nightly:** every suite, and `bitcoin` a second time on Bitcoin Core 28.0, the oldest release that v1b takes (`bitcoin-oldest`). All of it runs on both of go-zenon's nodes.
+- **Weekly:** every suite on `go-zenon-v1` at the tip of its branch `dev`. The other runs use a pinned commit, so this shows early when a change there reaches the engine.
+- **On demand:** the suite and the node you choose, at the pinned commit or at a commit or branch you name.
+- **On a pull request that changes the engine, its live tests, the scripts or the workflow:** the demos, on both nodes.
 
 There, the parts of `live` and `all` run side by side, each on a runner and a devnet of its own. One that fails can be run again without the others.
 
-Each run builds the go-zenon devnet image at a pinned commit of that branch. It installs Bitcoin Core from a release archive whose SHA-256 is pinned, and uploads the logs.
+Each run builds the devnet image from a pinned commit of `dev-0.0.x`, and puts a pinned `go-zenon-v1` into it where it is to run on that. It installs Bitcoin Core from a release archive whose SHA-256 is pinned, and uploads the logs.
 
 Before they send anything, the demo and the suites compare the first momentum behind the RPC URL with the one in the devnet's container (`scripts/own-devnet.sh`). Another node may hold the port, and its chain is not theirs to write to. `PTLC_DEVNET_ELSEWHERE=1` skips that.
 

@@ -4,15 +4,18 @@ name: Devnet acceptance
 # v1b, Bitcoin Core regtest and a private signet: the demos on every pull
 # request that changes the engine, its live tests or this workflow,
 # everything nightly, everything weekly on go-zenon's newest commit, and a
-# chosen suite on demand. The parts of `live` and of `all` run side by side,
-# each on a devnet of its own. Synthetic devnet keys only; see
+# chosen suite on demand. The nightly run and the one on a pull request are on
+# both of go-zenon's nodes: the original one (`dev-0.0.x`), and go-zenon-v1
+# (`main` and `dev`), which runs in the devnet of the original one. The parts
+# of `live` and of `all` run side by side, each on a devnet of its own. Synthetic devnet keys only; see
 # docs/LIVE_TESTS.md.
 
 "on":
   schedule:
     - cron: '17 2 * * *'
-    # On the tip of go-zenon's branch dev-0.0.x instead of the pinned commit,
-    # to learn early when a change there reaches the engine.
+    # On the tip of go-zenon's branch dev instead of the pinned commit, to
+    # learn early when a change there reaches the engine. The original node
+    # gets no new development.
     - cron: '41 5 * * 1'
   workflow_dispatch:
     inputs:
@@ -26,8 +29,19 @@ name: Devnet acceptance
         default: demos
         type: choice
         options: [demos, nom, bitcoin, bitcoin-oldest, live, crash, all]
+      node:
+        description: Which of go-zenon's nodes to run it on
+        required: true
+        default: original
+        type: choice
+        options: [original, v1, both]
       go_zenon:
-        description: go-zenon commit or branch instead of the pinned commit
+        description: Commit or branch of the original node instead of the pinned commit
+        required: false
+        default: ''
+        type: string
+      go_zenon_v1:
+        description: Commit or branch of go-zenon-v1 instead of the pinned commit
         required: false
         default: ''
         type: string
@@ -52,7 +66,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # The original node and its devnet, and go-zenon-v1 at v1.0.0-rc1.
   GO_ZENON_SHA: e4d3b59dc1a1edc8db43a4abc7bcb93bf8dc1254
+  GO_ZENON_V1_SHA: 4afd4209ddbaa46c6305c7c531cc5d06de05cd3e
   GO_VERSION: '1.27.4'
   # Multi-platform index digests of the base images that build and package
   # the node under test, read on 2026-12-19. ECR Public, Google's mirror and
@@ -71,7 +87,7 @@ env:
 
 jobs:
   devnet:
-    name: Devnet acceptance (${{ matrix.suite }})
+    name: Devnet acceptance (${{ matrix.suite }}${{ matrix.node == 'v1' && ', v1' || '' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -80,10 +96,14 @@ jobs:
       matrix:
         # The parts of `live` and `all`; any other suite is one job.
         suite: ${{ fromJSON('{"live":["nom","bitcoin"],"all":["demos","nom","bitcoin","bitcoin-oldest","crash"]}')[inputs.suite || (github.event_name == 'schedule' && 'all')] || fromJSON(format('["{0}"]', inputs.suite || 'demos')) }}
+        # The weekly run is for go-zenon-v1 only.
+        node: ${{ fromJSON('{"original":["original"],"v1":["v1"],"both":["original","v1"]}')[inputs.node || (github.event.schedule == '41 5 * * 1' && 'v1') || 'both'] }}
     env:
       SUITE: ${{ matrix.suite }}
-      # Empty for the pinned commit.
-      GO_ZENON_REF: ${{ inputs.go_zenon || (github.event.schedule == '41 5 * * 1' && 'dev-0.0.x') || '' }}
+      NODE: ${{ matrix.node }}
+      # Empty for the pinned commits.
+      GO_ZENON_REF: ${{ inputs.go_zenon }}
+      GO_ZENON_V1_REF: ${{ inputs.go_zenon_v1 || (github.event.schedule == '41 5 * * 1' && 'dev') || '' }}
     steps:
       - name: Check the requested commit
         shell: bash
@@ -105,6 +125,13 @@ jobs:
           ref: ${{ env.GO_ZENON_REF || env.GO_ZENON_SHA }}
           path: go-zenon
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.node == 'v1'
+        with:
+          repository: zenon-network/go-zenon
+          ref: ${{ env.GO_ZENON_V1_REF || env.GO_ZENON_V1_SHA }}
+          path: go-zenon-v1
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -119,6 +146,9 @@ jobs:
           if [[ -z "$GO_ZENON_REF" ]]; then
             test "$(git -C go-zenon rev-parse HEAD)" = "$GO_ZENON_SHA"
           fi
+          if [[ "$NODE" == v1 && -z "$GO_ZENON_V1_REF" ]]; then
+            test "$(git -C go-zenon-v1 rev-parse HEAD)" = "$GO_ZENON_V1_SHA"
+          fi
           if [[ -n "$SOURCE_SHA" ]]; then
             test "$(git -C ptlc-swap-engine rev-parse HEAD)" = "$SOURCE_SHA"
           fi
@@ -127,6 +157,9 @@ jobs:
             printf 'Workflow commit: `%s`\n' "$WORKFLOW_SHA"
             printf 'Event: `%s`\n' "$EVENT"
             printf 'go-zenon commit: `%s`\n' "$(git -C go-zenon rev-parse HEAD)"
+            if [[ "$NODE" == v1 ]]; then
+              printf 'go-zenon-v1 commit: `%s`\n' "$(git -C go-zenon-v1 rev-parse HEAD)"
+            fi
             printf 'Suite: `%s`\n' "$SUITE"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Install Rust and Bitcoin Core
@@ -183,6 +216,13 @@ jobs:
           base="$(docker image inspect --format '{{json .RootFS.Layers}}' alpine:latest | jq -r '.[0]')"
           first="$(docker image inspect --format '{{json .RootFS.Layers}}' go-zenon-devnet-fast:latest | jq -r '.[0]')"
           test -n "$base" && test "$base" = "$first"
+      - name: Put go-zenon-v1 into the devnet image
+        if: matrix.node == 'v1'
+        working-directory: ptlc-swap-engine
+        env:
+          GO_ZENON: ${{ github.workspace }}/go-zenon
+          GO_ZENON_V1: ${{ github.workspace }}/go-zenon-v1
+        run: scripts/devnet-image-v1.sh
       - name: Run the acceptance suite
         working-directory: ptlc-swap-engine
         env:
@@ -200,10 +240,20 @@ jobs:
           done
           test/devnet/down.sh "$RUNNER_TEMP/acceptance/logs/devnet/down" \
             > "$RUNNER_TEMP/acceptance/logs/devnet/down.log" 2>&1 || true
+      - name: Show how each node began
+        # A node that ends right after its start fails the suite before any
+        # test, and then the first lines of its log say why.
+        if: failure()
+        run: |
+          cd "$RUNNER_TEMP/acceptance/logs/devnet"
+          for log in *.log; do
+            printf '\n== %s\n' "$log"
+            head -n 40 "$log" | cut -c1-600
+          done
       - name: Upload the logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: devnet-acceptance-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: devnet-acceptance-${{ matrix.suite }}-${{ matrix.node }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/acceptance/logs
           if-no-files-found: warn

@@ -57,6 +57,18 @@ use crate::{
 const TARGET: u64 = 1_050_000;
 /// How many momentums are read at once.
 const PAGE: u64 = 20;
+/// What go-zenon-v1 says when it keeps the block that it has, and what the
+/// original node says for the same reason.
+const IN_OTHER_WORDS: [(&str, &str); 2] = [
+    (
+        "chain: competing block lost uncommitted fork tie-break",
+        "hash tie-break is worse for current block",
+    ),
+    (
+        "block has a worse price",
+        "block price is smaller for current block",
+    ),
+];
 
 fn number(name: &str, default: u64) -> u64 {
     env::var(name).map_or(default, |text| text.parse().unwrap())
@@ -352,7 +364,10 @@ impl Devnet {
     fn publish(&mut self, what: &str, block: &SignedBlock) -> String {
         let reason = match self.client.publish(block) {
             Ok(()) => "taken".to_owned(),
-            Err(NomError::Rpc { message, .. }) => message,
+            Err(NomError::Rpc { message, .. }) => {
+                let same = IN_OTHER_WORDS.iter().find(|(new, _)| *new == message);
+                same.map_or(message, |(_, original)| (*original).to_owned())
+            }
             Err(error) => panic!("{error}"),
         };
         println!("{what}: {reason}");
