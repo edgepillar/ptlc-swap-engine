@@ -361,8 +361,8 @@
   {
    "id": "OB60 the work of a search that ended early thrown away",
    "file": "src/runtime.rs",
-   "old": "            best = best.max(self.search(&data, asked, limit.min(self.work_left))?);",
-   "new": "            let found = self.search(&data, asked, limit.min(self.work_left))?;\n            if found.difficulty >= asked {\n                best = found;\n            }"
+   "old": "            best = best.max(self.search(&data, asked, limit)?);",
+   "new": "            let found = self.search(&data, asked, limit)?;\n            if found.difficulty >= asked {\n                best = found;\n            }"
   },
   {
    "id": "OB61 the last nonce of a search taken for its best",
@@ -385,8 +385,8 @@
   {
    "id": "OB64 a search for the whole round just before the expiry",
    "file": "src/runtime.rs",
-   "old": "            best = best.max(self.search(&data, asked, limit.min(self.work_left))?);",
-   "new": "            best = best.max(self.search(&data, asked, self.work_left)?);"
+   "old": "            let limit = self.search_in_time(limit.min(self.work_left));",
+   "new": "            let limit = self.search_in_time(self.work_left);"
   },
   {
    "id": "OB65 an Unlock that lacks work left to wait for three momentums",
@@ -397,7 +397,7 @@
   {
    "id": "OB66 a refused bid for an Unlock that lacks work tried again each round",
    "file": "src/runtime/outbid.rs",
-   "old": "            refused if self.urgent => after(1, refused - 1),\n",
+   "old": "            refused if self.urgent => after(1, refused - 1) || by_share,\n",
    "new": "            _ if self.urgent => true,\n"
   },
   {
@@ -517,8 +517,8 @@
   {
    "id": "OB86 an offer after every three momentums",
    "file": "src/runtime/outbid.rs",
-   "old": "        let stuck = after(OUTBID_AFTER, times).then_some(Why::Stuck);\n",
-   "new": "        let stuck = after(OUTBID_AFTER, 0).then_some(Why::Stuck);\n"
+   "old": "let stuck = (after(OUTBID_AFTER, times) || by_share)",
+   "new": "let stuck = (after(OUTBID_AFTER, 0) || by_share)"
   },
   {
    "id": "OB87 offers that hold back a bid for more",
@@ -663,6 +663,126 @@
    "file": "src/runtime/outbid.rs",
    "old": "saturating_sub(chain_time) > COUNTS_FOR {",
    "new": "saturating_sub(chain_time) > self.terms.momentum_lag() {"
+  },
+  {
+   "id": "OB111 a block that goes out as soon as it is due",
+   "file": "src/runtime/outbid.rs",
+   "old": "        !self.is_first && looks_again.is_some_and(|then| then < self.aim)\n",
+   "new": "        !self.is_first && looks_again.is_some_and(|then| then < self.aim && self.aim.is_zero())\n"
+  },
+  {
+   "id": "OB112 a party that looks seldom and waits all the same",
+   "file": "src/runtime/outbid.rs",
+   "old": "self.every.map(|every| self.since_due(now) + every);",
+   "new": "self.every.map(|_| self.since_due(now));"
+  },
+  {
+   "id": "OB113 every block with the same aim",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let aim = Duration::from_secs(AIMS[turn % AIMS.len()]);\n",
+   "new": "        let aim = Duration::from_secs(AIMS[turn.min(0)]);\n"
+  },
+  {
+   "id": "OB114 a first block that waits too",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let is_first = turns == 0;\n",
+   "new": "        let is_first = false;\n"
+  },
+  {
+   "id": "OB115 the pace of the first momentum for five minutes",
+   "file": "src/runtime/outbid.rs",
+   "old": "                false => [sooner(newer, seen), older],\n",
+   "new": "                false => [newer, older],\n"
+  },
+  {
+   "id": "OB116 a momentum that came too soon remembered for good",
+   "file": "src/runtime/outbid.rs",
+   "old": "                true => [seen, newer],\n",
+   "new": "                true => [sooner(newer, seen), older],\n"
+  },
+  {
+   "id": "OB117 the pace of the newest momentum, however late it was seen",
+   "file": "src/runtime/outbid.rs",
+   "old": "    match later > b.1.saturating_duration_since(a.1) {\n",
+   "new": "    match b.0 > a.0 {\n"
+  },
+  {
+   "id": "OB118 a search that ends whenever its time is up",
+   "file": "src/runtime/outbid.rs",
+   "old": "        limit.checked_sub(over).unwrap_or(limit)\n",
+   "new": "        limit\n"
+  },
+  {
+   "id": "OB119 a search for an Unlock without regard to the next momentum",
+   "file": "src/runtime.rs",
+   "old": "            let limit = self.search_in_time(limit.min(self.work_left));\n",
+   "new": "            let limit = limit.min(self.work_left);\n"
+  },
+  {
+   "id": "OB120 a dropped block that is replaced right after a momentum each time",
+   "file": "src/runtime.rs",
+   "old": "        if refused == 0 && is_early && head.height < since.saturating_add(2) {\n",
+   "new": "        if refused == 0 && is_early && since > head.height {\n"
+  },
+  {
+   "id": "OB121 a dropped block that waits without end for the next momentum",
+   "file": "src/runtime.rs",
+   "old": "        if refused == 0 && is_early && head.height < since.saturating_add(2) {\n",
+   "new": "        if refused == 0 && is_early && since > 0 {\n"
+  },
+  {
+   "id": "OB122 a replacement for a dropped block not counted",
+   "file": "src/runtime.rs",
+   "old": "            attempt.turns += 1;\n",
+   "new": ""
+  },
+  {
+   "id": "OB123 a bid not counted",
+   "file": "src/runtime/outbid.rs",
+   "old": "        attempt.turns += 1;\n",
+   "new": ""
+  },
+  {
+   "id": "OB124 the count of a send's blocks forgotten with each",
+   "file": "src/runtime.rs",
+   "old": "                turns: attempt.turns,\n",
+   "new": ""
+  },
+  {
+   "id": "OB125 an urgent Unlock that waits however little time is left",
+   "file": "src/runtime/outbid.rs",
+   "old": "let stuck = (after(OUTBID_AFTER, times) || by_share)",
+   "new": "let stuck = after(OUTBID_AFTER, times)"
+  },
+  {
+   "id": "OB126 the same after bids that the node refused",
+   "file": "src/runtime/outbid.rs",
+   "old": "after(1, refused - 1) || by_share,",
+   "new": "after(1, refused - 1),"
+  },
+  {
+   "id": "OB127 a bid in each round when no time is left",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let by_share = self.passed >= (self.left / SHARE).max(OUTBID_AFTER);\n",
+   "new": "        let by_share = self.passed >= self.left / SHARE;\n"
+  },
+  {
+   "id": "OB128 the time that is left taken for momentums",
+   "file": "src/runtime/outbid.rs",
+   "old": ".unwrap_or(0) / MOMENTUM,",
+   "new": ".unwrap_or(0),"
+  },
+  {
+   "id": "OB129 the time that is left by the local clock alone",
+   "file": "src/runtime/outbid.rs",
+   "old": "        let now = later(now, self.round_started).max(chain_time);\n",
+   "new": "        let now = later(now, self.round_started);\n"
+  },
+  {
+   "id": "OB130 a pace from long ago that still counts",
+   "file": "src/runtime/outbid.rs",
+   "old": "last.filter(|last| age(last) < 2 * PACE_FOR)",
+   "new": "last.filter(|_| true)"
   }
  ]
 }

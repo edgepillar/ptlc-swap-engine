@@ -1353,6 +1353,7 @@ fn hits(trouble: &mut Trouble, role: Role) {
             | Fault::Late { .. }
             | Fault::Quiet
             | Fault::Full(_)
+            | Fault::FullPools(_)
             | Fault::NoMail => {}
         }
     }

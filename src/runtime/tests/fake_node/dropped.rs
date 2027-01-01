@@ -91,8 +91,11 @@ pub(super) fn alice_may_unlock(swap: &Swap) {
     swap.node.lock().unwrap().depth = Some(1);
 }
 
-/// One round, with the chain's clock at `now` too, under a new momentum.
+/// One round, with the chain's clock at `now` too, under a new momentum. That is
+/// there at once here, so the party cannot tell when the next one is due, and
+/// waits for none ([`Pace`](crate::runtime::outbid::Pace)).
 pub(super) fn round(swap: &Swap, party: &mut Runtime<Mailbox>, now: i64) {
+    party.pace = None;
     {
         let mut node = swap.node.lock().unwrap();
         node.now = now as u64;

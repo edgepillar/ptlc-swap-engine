@@ -17,6 +17,13 @@
 //! ([`plasma::outbid`]), and again if that one waits too. If those momentums
 //! were not full, a little more will do ([`plasma::just_above`]).
 //!
+//! Then the block may have been lost: the pillars had it, and have forgotten it,
+//! while the party's own node still holds it. go-zenon-v1 does so when its pool
+//! is full, and pays no heed to what a block pays. Whoever fills the pools of the
+//! pillars again and again leaves a block a few seconds there. So the next ones
+//! go out shortly before a momentum is due ([`Pace`]), and those of an Unlock
+//! whose `t` is out follow each other faster the less time is left ([`SHARE`]).
+//!
 //! The new block takes the place of the lowest block of the account that
 //! waits, and so does an Unlock's first one. A pillar takes an account's
 //! blocks in their order, so the lowest one holds up all the others. The new
@@ -25,13 +32,13 @@
 //! the same, the session goes on with that one
 //! ([`Event::Restored`](crate::session::Event::Restored)).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use super::{
-    Loose, Runtime, RuntimeError, SCAN_PAGE, entry_expiry, later, mailbox::Transport, short, trial,
-    wire_form,
+    Loose, Runtime, RuntimeError, SCAN_PAGE, clock, entry_expiry, later, mailbox::Transport, short,
+    trial, wire_form,
 };
 use crate::{
     nom::{
@@ -55,6 +62,125 @@ use crate::{
 /// party pays more. The first of them can be older than the block.
 pub(super) const OUTBID_AFTER: u64 = 3;
 
+/// How many seconds pass from one momentum to the next.
+const MOMENTUM: u64 = 10;
+
+/// How many seconds after a momentum one block after the other should go out at
+/// the latest, to be with the pillars before the next. One that comes sooner than
+/// it has to waits there for longer. But the party sees each momentum late, by the
+/// time that it takes to come and until the party looks, and what it sends takes
+/// its time too. It does not know how long, so it does not aim all of them at the
+/// same moment. The first is the best where a message takes less than a second. The
+/// others are for slower networks, or for a pace that is wrong.
+const AIMS: [u64; 3] = [8, 6, 4];
+
+/// For how long the party goes by a momentum that it saw soon. A pillar's clock can
+/// be ahead for one, and the party's own clock can run fast or slow.
+const PACE_FOR: Duration = Duration::from_secs(300);
+
+/// An Unlock whose `t` is out does not wait for its next bid for longer than one
+/// in so many parts of the time until its entry expires. It has the other sends'
+/// wait as well, so this matters in the last eight hours only. That comes to
+/// about 150 bids at most, which do not fill the journal.
+const SHARE: u64 = 32;
+
+/// A momentum: its time, and when the party first saw it.
+type Seen = (i64, Instant);
+
+/// When the momentums come, for all that the party has seen of them lately. Each
+/// names its time, and they are [`MOMENTUM`] seconds apart, or a multiple of that.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Pace {
+    /// The momentum that it saw the soonest after its time, of those in the last
+    /// [`PACE_FOR`] and of those in as long before that.
+    soonest: [Seen; 2],
+    /// Since when the first of them counts.
+    since: Instant,
+    /// When the last round began in which it looked, and how long after the one
+    /// before.
+    round: Instant,
+    every: Option<Duration>,
+    /// The next block is the first for its send, which goes out at once.
+    is_first: bool,
+    /// Which of the [`AIMS`] it has.
+    aim: Duration,
+}
+
+/// Which of two momentums the party saw sooner after its time.
+fn sooner(a: Seen, b: Seen) -> Seen {
+    // By its own time `b` is so much later than `a`.
+    let later = Duration::from_secs(u64::try_from(b.0.saturating_sub(a.0)).unwrap_or(0));
+    match later > b.1.saturating_duration_since(a.1) {
+        true => b,
+        false => a,
+    }
+}
+
+impl Pace {
+    /// The party looks `now`, in the round that began at `round`, and the newest
+    /// momentum is from `time`. `last` is what it knew. The next block for the send
+    /// takes the place of another one for so many `turns`.
+    fn look(last: Option<Self>, time: i64, now: Instant, round: Instant, turns: u32) -> Self {
+        let seen = (time, now);
+        let is_first = turns == 0;
+        let turn = turns.saturating_sub(1) as usize;
+        let aim = Duration::from_secs(AIMS[turn % AIMS.len()]);
+        let age = |last: &Self| now.saturating_duration_since(last.since);
+        let Some(last) = last.filter(|last| age(last) < 2 * PACE_FOR) else {
+            return Self {
+                soonest: [seen; 2],
+                since: now,
+                round,
+                every: None,
+                is_first,
+                aim,
+            };
+        };
+        let [newer, older] = last.soonest;
+        let is_old = age(&last) >= PACE_FOR;
+        Self {
+            soonest: match is_old {
+                true => [seen, newer],
+                false => [sooner(newer, seen), older],
+            },
+            since: if is_old { now } else { last.since },
+            round,
+            every: match round == last.round {
+                true => last.every,
+                false => Some(round.saturating_duration_since(last.round)),
+            },
+            is_first,
+            aim,
+        }
+    }
+
+    /// How long it is since a momentum was due.
+    fn since_due(&self, now: Instant) -> Duration {
+        let [newer, older] = self.soonest;
+        let (_, seen) = sooner(older, newer);
+        let passed = now.saturating_duration_since(seen).as_millis();
+        Duration::from_millis((passed % (1_000 * u128::from(MOMENTUM))) as u64)
+    }
+
+    /// Whether the party looks again in time for the next momentum, so that a
+    /// block can still wait for that.
+    fn is_early(&self, now: Instant) -> bool {
+        let looks_again = self.every.map(|every| self.since_due(now) + every);
+        !self.is_first && looks_again.is_some_and(|then| then < self.aim)
+    }
+
+    /// How long a search of at most `limit` may take, so that what it finds goes
+    /// out in time for a momentum, and not right after one.
+    fn search(&self, now: Instant, limit: Duration) -> Duration {
+        let end = self.since_due(now + limit);
+        let over = match end.checked_sub(self.aim) {
+            Some(over) => over,
+            None => end + Duration::from_secs(MOMENTUM) - self.aim,
+        };
+        limit.checked_sub(over).unwrap_or(limit)
+    }
+}
+
 /// How the block of a send waits, as far as a bid for it depends on that.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Wait {
@@ -70,6 +196,9 @@ pub(crate) struct Wait {
     pub(crate) refused: u32,
     /// The bids in a row that paid only a little more.
     pub(crate) offers: u32,
+    /// How many momentums are left until the entry of an urgent Unlock expires.
+    /// No other send has to be in time.
+    pub(crate) left: u64,
 }
 
 impl Wait {
@@ -78,19 +207,21 @@ impl Wait {
     /// Each refused bid and each offer for a little more leaves records in the
     /// journal. So the wait after one is twice as long each time, up to 32
     /// times as long. The first three offers follow each other soon: more than
-    /// one block can be lost.
+    /// one block can be lost. And an urgent Unlock never waits for more than a part
+    /// of the time that is left ([`SHARE`]), or than for its first bid.
     pub(crate) fn over(self) -> Option<Why> {
         let after = |first: u64, times: u32| self.passed >= first << times.min(5);
+        let by_share = self.passed >= (self.left / SHARE).max(OUTBID_AFTER);
         let next = match self.refused {
             0 => true,
-            refused if self.urgent => after(1, refused - 1),
+            refused if self.urgent => after(1, refused - 1) || by_share,
             refused => after(OUTBID_AFTER, refused),
         };
         if !next {
             return None;
         }
         let times = self.offers.saturating_sub(2);
-        let stuck = after(OUTBID_AFTER, times).then_some(Why::Stuck);
+        let stuck = (after(OUTBID_AFTER, times) || by_share).then_some(Why::Stuck);
         if !self.urgent {
             // One bid for twice as much after the other soon asks for more
             // than the account has.
@@ -450,13 +581,18 @@ impl<T: Transport> Runtime<T> {
         let head = self.nodes.nom()?.frontier_momentum()?;
         let urgent = self.hurries(publish);
         let attempt = self.attempt(intent, old);
-        let (refused, offers, held_at) = (attempt.refused_bids, attempt.offers, attempt.held_at);
+        let (refused, offers) = (attempt.refused_bids, attempt.offers);
+        let (held_at, turns) = (attempt.held_at, attempt.turns);
         // An Unlock that pays too little searches on also while the node is
         // behind.
-        let (since, passed) = self.passed_over(held_at, &head, now);
+        let (since, passed) = self.passed_over(held_at, turns, &head, now);
         let attempt = self.attempt(intent, old);
         attempt.held_at = since;
         let first = *attempt.first.get_or_insert(head.height);
+        let left = match urgent {
+            true => u64::try_from(self.time_left(publish, &head, now)).unwrap_or(0) / MOMENTUM,
+            false => u64::MAX,
+        };
         // An Unlock can be signed again after each momentum.
         let waits = since.map_or(0, |_| head.height.saturating_sub(first));
         self.say_that_it_waits(&format!("{intent:?}"), waits);
@@ -467,6 +603,7 @@ impl<T: Transport> Runtime<T> {
             weak,
             refused,
             offers,
+            left,
         };
         // Most sends need no closer look.
         if wait(urgent).over().is_none() {
@@ -508,6 +645,7 @@ impl<T: Transport> Runtime<T> {
         ));
         let changed = self.replace(intent, old, (hash, signed), "waiting", now)?;
         let attempt = self.attempt(intent, hash);
+        attempt.turns += 1;
         attempt.refused_bids = match attempt.refused > 0 || attempt.unanswered {
             true => refused + 1,
             false => 0,
@@ -519,24 +657,45 @@ impl<T: Transport> Runtime<T> {
         Ok(changed)
     }
 
+    /// Look at the newest momentum. Whether a block that is to get into the next one
+    /// can still wait for a later round ([`Pace::is_early`]).
+    pub(super) fn look_at(&mut self, head: &MomentumHead, turns: u32) -> bool {
+        let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
+        let pace = Pace::look(self.pace, time, clock(), self.round_started, turns);
+        self.pace = Some(pace);
+        pace.is_early(clock())
+    }
+
+    /// How long a search of at most `limit` for a block of an Unlock that is out
+    /// may take ([`Pace::search`]).
+    pub(super) fn search_in_time(&self, limit: Duration) -> Duration {
+        self.pace.map_or(limit, |pace| pace.search(clock(), limit))
+    }
+
     /// Since when a block waits that the node has held since `held_at`, or
     /// that it was not seen to hold before, and how many momentums have passed
     /// it over. A node that is far behind may not know the momentum that has it,
     /// so its momentums do not count. A block that is signed again too early
     /// costs little, and one that is never signed again can cost the leg. So
     /// this is no question of the agreement's margins ([`COUNTS_FOR`]).
+    ///
+    /// If the block took the place of another, in `turns`, the newest momentum
+    /// counts only from when the next one is near ([`Pace`]), or is there.
     fn passed_over(
-        &self,
+        &mut self,
         held_at: Option<u64>,
+        turns: u32,
         head: &MomentumHead,
         now: i64,
     ) -> (Option<u64>, u64) {
+        let is_early = self.look_at(head, turns);
         let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
         if later(now, self.round_started).saturating_sub(chain_time) > COUNTS_FOR {
             return (None, 0);
         }
-        let since = held_at.unwrap_or(head.height).min(head.height);
-        (Some(since), head.height - since)
+        let from = held_at.unwrap_or(head.height).min(head.height);
+        let passed = (head.height - from).saturating_sub(is_early.into());
+        (Some(from), passed)
     }
 
     /// Sign a loose block that waits in the node again, so that it pays more,
@@ -552,7 +711,7 @@ impl<T: Transport> Runtime<T> {
         now: i64,
     ) -> Result<(), RuntimeError> {
         let head = self.nodes.nom()?.frontier_momentum()?;
-        let (since, passed) = self.passed_over(loose.held_at, &head, now);
+        let (since, passed) = self.passed_over(loose.held_at, loose.turns, &head, now);
         loose.misses = 0;
         loose.held_at = since;
         loose.first.get_or_insert(head.height);
@@ -564,6 +723,7 @@ impl<T: Transport> Runtime<T> {
             weak: false,
             refused: 0,
             offers: loose.offers,
+            left: u64::MAX,
         };
         let Some(why) = wait.over() else {
             return Ok(());
@@ -623,6 +783,8 @@ impl<T: Transport> Runtime<T> {
             short(&block.hash())
         ));
         *loose = Loose {
+            held_at: loose.held_at,
+            turns: loose.turns + 1,
             offers: loose.offers,
             first: loose.first,
             ..Loose::new(block.hash())
@@ -735,7 +897,7 @@ impl<T: Transport> Runtime<T> {
         let hurry = hurries.then(|| Hurry {
             base: quote.base,
             rival: floor,
-            limit: send.map(|_| self.patience(publish, now)),
+            limit: send.map(|_| patience(self.time_left(publish, &head, now))),
         });
         let position = client::position_on(self.terms.chain_id(), &head, waiting.below)?;
         let unpaid = Template::send(position, PTLC_CONTRACT, amount, token, data);
@@ -817,13 +979,16 @@ impl<T: Transport> Runtime<T> {
         must_not_wait(intent) && (self.role() == Role::Bob || self.t_is_out())
     }
 
-    /// [`patience`], for the entry that `publish` unlocks.
-    fn patience(&self, publish: Publish, now: i64) -> Duration {
+    /// How many seconds are left until the entry that `publish` unlocks expires.
+    /// The contract goes by the time of the momentums, and the local clock may be
+    /// behind that.
+    fn time_left(&self, publish: Publish, head: &MomentumHead, now: i64) -> i64 {
         let Publish::Unlock { leg, .. } = publish else {
-            return Duration::ZERO;
+            return 0;
         };
-        let now = later(now, self.round_started);
-        patience(entry_expiry(&self.terms, leg).saturating_sub(now))
+        let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
+        let now = later(now, self.round_started).max(chain_time);
+        entry_expiry(&self.terms, leg).saturating_sub(now)
     }
 
     /// Whether the session asks for an Unlock that the node does not hold:
@@ -873,6 +1038,95 @@ mod tests {
 
     fn hash(height: u64) -> Hash {
         [height as u8; 32]
+    }
+
+    /// The party looks every so often, each time at the newest momentum, which it
+    /// sees a little after that was due. The one that is due after `early` seconds
+    /// comes five seconds too soon. Returns when after each momentum the first look
+    /// comes that finds that a block can wait no longer, in milliseconds.
+    fn goes_out(every: u64, turns: u32, early: Option<u64>) -> Vec<u64> {
+        let start = Instant::now();
+        let (mut pace, mut slot) = (None, 1);
+        let mut out = Vec::new();
+        for now in (0..1_000).map(|look| 12_500 + look * every) {
+            let soon =
+                early.is_some_and(|early| (early * 1_000 - 5_000..early * 1_000).contains(&now));
+            let newest = (now - 300) / 10_000 + u64::from(soon);
+            let at = start + Duration::from_millis(now);
+            let known = Pace::look(pace, 10 * newest as i64, at, at, turns);
+            pace = Some(known);
+            if newest != slot && !known.is_early(at) {
+                slot = newest;
+                out.push(now % 10_000);
+            }
+        }
+        out
+    }
+
+    /// From the second block for a send on, each goes out in the last round in
+    /// which it is in time for its aim. The first goes out at once, and so does
+    /// each of a party that looks too seldom for a choice.
+    #[test]
+    fn a_block_goes_out_when_the_next_momentum_is_near() {
+        for every in [1_100_u64, 2_300] {
+            for (turns, aim) in [(1, 8_000), (2, 6_000), (3, 4_000), (4, 8_000)] {
+                // By the twentieth, it has seen one soon after that was due.
+                let out = goes_out(every, turns, None).split_off(20);
+                let range = aim - every..=aim + 400;
+                let all = out.iter().all(|at| range.contains(at));
+                assert!(all, "{every} {turns}: {out:?}");
+            }
+            let first = goes_out(every, 0, None);
+            assert!(first.iter().all(|at| *at < 300 + every), "{first:?}");
+        }
+        let seldom = goes_out(11_000, 1, None);
+        assert_eq!(seldom.iter().min(), Some(&500), "{seldom:?}");
+    }
+
+    /// One momentum that comes too soon shifts the pace, but not for good.
+    #[test]
+    fn a_momentum_that_comes_too_soon_is_forgotten() {
+        let out = goes_out(1_100, 1, Some(300));
+        let soon = |at: &u64| *at < 6_000;
+        assert!(out[35..50].iter().all(soon), "{out:?}");
+        assert!(!out[95..].iter().any(soon), "{out:?}");
+    }
+
+    /// What the party knew before a long time without a block that waits says
+    /// nothing any more: its clock may have run fast or slow since.
+    #[test]
+    fn a_pace_from_long_ago_is_forgotten() {
+        let start = Instant::now();
+        let pace = Pace::look(None, 1_000, start, start, 1);
+        for (after, ahead) in [(599, 9), (603, 0)] {
+            let now = start + Duration::from_secs(after);
+            // By the time of this one, it is nine seconds late.
+            let time = 1_000 + after as i64 - 9;
+            let pace = Pace::look(Some(pace), time, now, now, 1);
+            assert_eq!(pace.since_due(now), Duration::from_secs(ahead), "{after}");
+        }
+    }
+
+    /// A search for proof of work ends when the next momentum is near as well.
+    #[test]
+    fn a_search_ends_in_time_for_a_momentum() {
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        for (turns, since, limit, most) in [
+            (0, 1, 30, 27),
+            (0, 7, 30, 21),
+            (0, 0, 8, 8),
+            (0, 9, 30, 29),
+            (0, 1, 5, 5),
+            (1, 1, 30, 27),
+            (2, 1, 30, 25),
+            (3, 1, 30, 23),
+            (4, 1, 30, 27),
+        ] {
+            let pace = Pace::look(None, 1_000, start, start, turns);
+            let found = pace.search(start + since * second, limit * second);
+            assert_eq!(found, most * second, "{turns} {since} {limit}");
+        }
     }
 
     /// The account's blocks at `heights`, each on the one below. The first
