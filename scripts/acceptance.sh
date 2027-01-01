@@ -2,7 +2,7 @@
 # Live acceptance on local development networks, as the devnet workflow runs
 # it: the demos, the ignored live tests, and the kill harness.
 #
-#   GO_ZENON=$HOME/go-zenon scripts/acceptance.sh demos|nom|bitcoin|live|crash|all
+#   GO_ZENON=$HOME/go-zenon scripts/acceptance.sh demos|nom|bitcoin|live|crash|all|pools
 #
 # `live` is `nom`, the live tests that need only the devnet, and `bitcoin`,
 # those that also need a bitcoind. The workflow runs the two side by side.
@@ -16,12 +16,14 @@
 # $ACCEPTANCE_WORK/logs. Synthetic devnet keys only. Account 0 is left
 # out: it is the producing address of the devnet pillar dev1, whose node
 # sends contract updates from it on its own, so a test's block there can
-# lose its height to one of them.
+# lose its height to one of them. `pools` is no part of `all`: it needs nodes
+# of go-zenon-v1 with small pools, built with POOL_ACCOUNTS=16
+# scripts/devnet-image-v1.sh.
 set -euo pipefail
 
-SUITE="${1:?usage: scripts/acceptance.sh demos|nom|bitcoin|live|crash|all}"
+SUITE="${1:?usage: scripts/acceptance.sh demos|nom|bitcoin|live|crash|all|pools}"
 case "$SUITE" in
-  demos|nom|bitcoin|live|crash|all) ;;
+  demos|nom|bitcoin|live|crash|all|pools) ;;
   *) echo "unknown suite $SUITE" >&2; exit 2 ;;
 esac
 : "${GO_ZENON:?set GO_ZENON to a checkout of the branch dev-0.0.x of go-zenon}"
@@ -138,9 +140,20 @@ nom_tests() {
     ignored devnet_nom
   )
   swap_seeds
-  ignored devnet_swap --test-threads 1
+  ignored devnet_swap --test-threads 1 --skip pools_that_are_always_full
   ignored devnet_lost --test-threads 1 --skip bitcoin
   model nom-model the_model_tells_a_devnet_s_chain
+}
+
+# PTLC_DEVNET_POOL tells the test for how many accounts a pool has room.
+pool_tests() {
+  devnet
+  accounts
+  swap_seeds
+  (
+    export PTLC_DEVNET_POOL="${POOL_ACCOUNTS:-16}"
+    ignored devnet_swap --test-threads 1 pools_that_are_always_full
+  )
 }
 
 # The offline tests use models of both networks. `model NAME TEST` holds one of
@@ -231,6 +244,7 @@ case "$SUITE" in
   bitcoin) bitcoin_tests; check bitcoin-model devnet_bitcoin devnet_lost_bitcoin devnet_tls ;;
   live) live ;;
   crash) crash ;;
+  pools) pool_tests; check devnet_swap ;;
   all) demos; demos_settled; live; crash ;;
 esac
 say "acceptance suite '$SUITE' passed"
