@@ -356,7 +356,7 @@
   {
    "id": "RY60 a Create that was paid back is not collected",
    "file": "src/runtime/reclaim.rs",
-   "old": "    if let Some(payout) = account.paid_by(&create) {\n        return account.collect(payout, &own);\n    }\n",
+   "old": "    if let Some(payout) = account.paid_by(&create) {\n        return account.collect(payout, &own, newest);\n    }\n",
    "new": ""
   },
   {
@@ -368,7 +368,7 @@
   {
    "id": "RY62 a Reclaim that was paid is not collected",
    "file": "src/runtime/reclaim.rs",
-   "old": "        if let Some(payout) = account.paid_by(&judged) {\n            return account.collect(payout, &own);\n        }\n",
+   "old": "        if let Some(payout) = account.paid_by(&judged) {\n            return account.collect(payout, &own, newest);\n        }\n",
    "new": ""
   },
   {
@@ -464,14 +464,14 @@
   {
    "id": "RY79 done before the receive is deep",
    "file": "src/runtime/reclaim.rs",
-   "old": "            return Ok(if depth >= self.settled {\n",
-   "new": "            return Ok(if depth >= 1 {\n"
+   "old": "            return Ok(match self.has_settled(&receive, newest) {\n",
+   "new": "            return Ok(match receive.confirmation.is_some() {\n"
   },
   {
    "id": "RY80 done one momentum late",
-   "file": "src/runtime/reclaim.rs",
-   "old": "            return Ok(if depth >= self.settled {\n",
-   "new": "            return Ok(if depth > self.settled {\n"
+   "file": "src/runtime/nodes.rs",
+   "old": "        if above + 1 < required.max(SETTLED) {\n",
+   "new": "        if above < required.max(SETTLED) {\n"
   },
   {
    "id": "RY81 a second receive beside one that waits",
@@ -584,8 +584,8 @@
   {
    "id": "RY99 no lock found at a node that is behind",
    "file": "src/runtime/adopt.rs",
-   "old": "        false => Err(RuntimeError::NomBehind.into()),",
-   "new": "        false => Ok(None),"
+   "old": "        Some(_) => Err(RuntimeError::NomBehind.into()),\n    }\n}\n\n/// Whether a session",
+   "new": "        Some(_) => Ok(None),\n    }\n}\n\n/// Whether a session"
   },
   {
    "id": "RY100 only the newest of her payments looked at",
@@ -620,8 +620,8 @@
   {
    "id": "RY105 a receive that a branch can take is no reason to stay",
    "file": "src/runtime/reclaim.rs",
-   "old": "received(block).is_some() && depth < account.settled",
-   "new": "received(block).is_some() && depth < 1"
+   "old": "    waits |= receives.any(|block| !account.has_settled(block, newest));\n",
+   "new": "    waits |= receives.any(|block| block.confirmation.is_none());\n"
   },
   {
    "id": "RY106 a receive by hand on mainnet",
@@ -638,8 +638,8 @@
   {
    "id": "RY108 a node that is behind says that all is received",
    "file": "src/runtime/reclaim.rs",
-   "old": "        None if !nodes::is_recent(terms, time, now) => Err(RuntimeError::NomBehind.into()),\n",
-   "new": ""
+   "old": "        Some(_) => Err(RuntimeError::NomBehind.into()),\n        None if waits => Ok(Step::Waits),\n",
+   "new": "        _ if waits => Ok(Step::Waits),\n"
   },
   {
    "id": "RY109 all received before the contract has come to an Unlock",
@@ -710,8 +710,8 @@
   {
    "id": "RY120 a node that is behind not told",
    "file": "src/runtime/holdings.rs",
-   "old": "    Ok((!is_recent(terms, time, now)).then_some(time))",
-   "new": "    Ok((time > now).then_some(time))"
+   "old": "    Ok(nodes::lag(terms, node, &node.frontier_momentum()?, now)?)",
+   "new": "    Ok(nodes::lag(terms, node, &node.frontier_momentum()?, 0)?)"
   },
   {
    "id": "RY121 nothing received at a clock that is ahead",

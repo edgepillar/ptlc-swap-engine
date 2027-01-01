@@ -43,7 +43,7 @@ fn both_away_until(run: &mut Run, time: i64) {
 }
 
 /// The journal of a party, to put back later.
-fn copy(run: &Run, role: Role) -> (PathBuf, Vec<u8>) {
+pub(super) fn copy(run: &Run, role: Role) -> (PathBuf, Vec<u8>) {
     let journal = run.world.borrow_mut().party(role).folder.clone();
     let journal = journal.join("session-v1.journal");
     let bytes = fs::read(&journal).unwrap();
@@ -51,13 +51,13 @@ fn copy(run: &Run, role: Role) -> (PathBuf, Vec<u8>) {
 }
 
 /// Stop the party's process, and go on from `copy`.
-fn go_on_from(run: &mut Run, role: Role, (journal, bytes): &(PathBuf, Vec<u8>)) {
+pub(super) fn go_on_from(run: &mut Run, role: Role, (journal, bytes): &(PathBuf, Vec<u8>)) {
     let process = &mut run.processes[role as usize];
     (process.runtime, process.finished) = (None, None);
     fs::write(journal, bytes).unwrap();
 }
 
-fn refused(run: &Run, role: Role) -> bool {
+pub(super) fn refused(run: &Run, role: Role) -> bool {
     run.processes[role as usize].last.contains(REFUSED)
 }
 
@@ -513,7 +513,7 @@ fn a_bob_whose_copy_never_saw_his_entry_still_answers() {
 }
 
 /// Take the Create that `run` has named for the party's own, by hand.
-fn adopts(run: &mut Run, role: Role) -> Result<(), AdoptError> {
+pub(super) fn adopts(run: &mut Run, role: Role) -> Result<(), AdoptError> {
     let last = &run.processes[role as usize].last;
     let id = last.strip_prefix("block ").and_then(|rest| rest.get(..64));
     let id = crate::rpc::as_hex(id.unwrap_or_else(|| panic!("{last}"))).unwrap();
@@ -940,7 +940,7 @@ fn goes_on_from_before_his_lock(v1b: bool, then: impl Fn(&mut Run), minutes: i64
     run
 }
 
-fn bob_is_away(run: &mut Run) {
+pub(super) fn bob_is_away(run: &mut Run) {
     run.processes[1].runtime = None;
     run.processes[1].next = i64::MAX;
 }

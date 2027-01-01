@@ -172,7 +172,7 @@ pub fn find(
     }
     nodes::check_nom(terms, node)?;
     // Before the blocks: a node that catches up meanwhile shows old ones.
-    let head = i64::try_from(node.frontier_momentum()?.timestamp).unwrap_or(i64::MAX);
+    let head = node.frontier_momentum()?;
     let mut later = None;
     for block in own_blocks(node, &keys.account().address())?.iter().rev() {
         if is_own_lock(terms, keys, block)? {
@@ -186,9 +186,9 @@ pub fn find(
             later.get_or_insert((block.hash, taken.map(|taken| taken.momentum_timestamp)));
         }
     }
-    match nodes::follows(terms, head, now) {
-        true => Ok(None),
-        false => Err(RuntimeError::NomBehind.into()),
+    match nodes::lag(Some(terms), node, &head, now)? {
+        None => Ok(None),
+        Some(_) => Err(RuntimeError::NomBehind.into()),
     }
 }
 

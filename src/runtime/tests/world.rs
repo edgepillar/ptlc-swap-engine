@@ -24,6 +24,7 @@ mod offer;
 mod older;
 mod replayed;
 mod rogue;
+mod slow;
 mod trial;
 mod twice;
 mod unlisted;
@@ -101,6 +102,9 @@ enum Fault {
     BitcoinHangs(Role),
     /// The party's node loses every peer.
     NodeCutOff(Role),
+    /// The same, and the node is that of one of so many pillars: in its slots it
+    /// goes on with a branch of its own. Then somebody puts it back on the chain.
+    OwnBranch(Role, i64),
     /// The party's node loses every peer that is a pillar. It still follows the
     /// chain, but its blocks get nowhere.
     NoPillar(Role),
@@ -461,6 +465,12 @@ impl World {
     fn change(&mut self, at: i64) {
         if self.lonely_at() == Some(at) {
             self.is_lonely = !self.is_lonely;
+            if let Some((_, until, fault @ Fault::OwnBranch(..))) = self.plan.lonely {
+                match self.is_lonely {
+                    true => self.begin(fault, until),
+                    false => self.end(fault),
+                }
+            }
             let exposed = self.parties[0].exposed;
             match &mut self.plan.lonely {
                 // Her Unlock is out, and no trial could have told her.
@@ -546,6 +556,10 @@ impl World {
             Fault::NodeHangs(role) => self.party(role).hangs[0] = true,
             Fault::BitcoinHangs(role) => self.party(role).hangs[1] = true,
             Fault::NodeCutOff(_) | Fault::NoPillar(_) | Fault::Split { .. } => {}
+            Fault::OwnBranch(role, every) => {
+                let node = self.party(role).node;
+                self.nom.alone = Some((node, every));
+            }
             Fault::Slow(role, most) => self.party(role).calls_take = (1, most * 1_000),
             Fault::Lossy(role, one_in) => self.party(role).loses = one_in,
             Fault::Quiet => self.nom.missed = 1,
@@ -587,6 +601,10 @@ impl World {
             Fault::NodeHangs(role) => self.comes_back(role, "nom"),
             Fault::BitcoinHangs(role) => self.comes_back(role, "btc"),
             Fault::NodeCutOff(_) | Fault::NoPillar(_) | Fault::Split { .. } => {}
+            Fault::OwnBranch(role, _) => {
+                let node = self.party(role).node;
+                self.nom.rejoins(node);
+            }
             Fault::Slow(role, _) => self.party(role).calls_take = QUICK,
             Fault::Lossy(role, _) => self.party(role).loses = NEVER,
             Fault::Quiet => self.nom.missed = self.plan.missed,
@@ -687,7 +705,7 @@ impl World {
             .map(|fault| fault.2)
             .chain(lonely)
             .any(|fault| match fault {
-                Fault::NodeCutOff(role) => of(role),
+                Fault::NodeCutOff(role) | Fault::OwnBranch(role, _) => of(role),
                 Fault::NoPillar(role) => of(role) && pillar,
                 Fault::Split { alice, bob } => self.side(a, alice, bob) != self.side(b, alice, bob),
                 _ => false,
@@ -1414,6 +1432,7 @@ impl Run {
                     started.bump_spends(policy);
                 }
                 started.way.assumed = world.borrow().plan.no_trials;
+                started.assumes_final = false;
                 if role == Role::Alice && world.borrow().plan.stranger.is_some() {
                     started.withhold(Intent::UnlockShort);
                 }

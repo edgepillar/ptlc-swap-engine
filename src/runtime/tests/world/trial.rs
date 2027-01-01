@@ -393,6 +393,8 @@ fn an_unlock_whose_t_is_out_waits_for_no_trial() {
     // Her new process starts after more than ten minutes.
     run.processes[0].runtime = None;
     run.processes[0].next = world.borrow().now() + 11 * MINUTE;
+    // Every node has the momentum with her Unlock by then.
+    run.world.borrow_mut().pass(1_000);
     run.world.borrow_mut().nom.lose(&account, 2);
     assert!(confirmed(1));
     run.go();

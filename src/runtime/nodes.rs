@@ -9,12 +9,30 @@
 //! out. One exception: a Bitcoin node on the agreed chain that lacks only
 //! its transaction index is given out for what needs no index.
 
+use std::fmt;
+
 use super::{Placement, RuntimeError};
 use crate::{
     btc::BitcoinClient,
-    nom::{Hash, client::NomClient},
-    session::agreement::{MOST_MOMENTUM_LAG, Terms},
+    nom::{
+        Hash,
+        client::{MomentumHead, NomClient, NomError},
+    },
+    session::{
+        agreement::{MOMENTUM, MOST_MOMENTUM_LAG, Terms},
+        status::utc,
+    },
 };
+
+/// So many confirmations at least has what ends a leg, or a payout's receive,
+/// before nobody looks at it again.
+pub(super) const SETTLED: u64 = 6;
+/// So many momentums show the pace of a node's chain.
+const SPAN: u64 = 12;
+/// How many seconds they may take: twice as long as if no slot stays empty. In
+/// a chain that takes longer, fewer than half of the slots have a momentum. The
+/// others can be on another branch, and that one is the longer one then.
+const SPAN_TAKES: u64 = 2 * SPAN * MOMENTUM;
 
 pub(super) struct Nodes {
     nom: NomClient,
@@ -104,13 +122,12 @@ impl Nodes {
 
     /// Fail unless every node this session needs has passed its checks and
     /// answers at `now`, and the NoM node can be following its chain
-    /// ([`follows`]). A party asks this before a send that commits its funds:
+    /// ([`lag`]). A party asks this before a send that commits its funds:
     /// what it may have to do next, such as Bob's claim, can need the other
     /// chain's node.
     pub(super) fn answer(&self, terms: &Terms, now: i64) -> Result<(), RuntimeError> {
-        let head = self.nom()?.frontier_momentum()?;
-        let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-        if !follows(terms, chain_time, now) {
+        let node = self.nom()?;
+        if lag(Some(terms), node, &node.frontier_momentum()?, now)?.is_some() {
             return Err(RuntimeError::NomBehind);
         }
         if let Terms::V1b(_) = terms {
@@ -145,18 +162,119 @@ impl Nodes {
     }
 }
 
-/// Whether a NoM node whose frontier momentum is from `chain_time` can be
-/// following the chain at the local time `now` ([`Terms::momentum_lag`]). An
-/// older frontier means that the node is behind or cut off from its peers,
-/// that the chain stands still, or that the local clock runs ahead. Nobody
-/// can then tell when a send will be confirmed, or see what the peer sends.
-pub(super) fn follows(terms: &Terms, chain_time: i64, now: i64) -> bool {
-    is_recent(Some(terms), chain_time, now)
+/// Why a NoM node may not follow the chain.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Lag {
+    /// Its newest momentum is from this time, and that is too long ago.
+    Since(i64),
+    /// Its last so many momentums took so many seconds.
+    Slow { momentums: u64, took: u64 },
 }
 
-/// The same for somebody who may have no agreement.
-pub(super) fn is_recent(terms: Option<&Terms>, chain_time: i64, now: i64) -> bool {
-    now.saturating_sub(chain_time) <= terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag)
+impl fmt::Display for Lag {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Since(time) => write!(
+                out,
+                "its newest momentum is from {}. It is behind or has no peers, the chain stands \
+                 still, or the local clock is wrong",
+                utc(*time)
+            ),
+            Self::Slow { momentums, took } => write!(
+                out,
+                "its last {momentums} momentums took {took} s, and they should take {} s. It is on \
+                 a branch that few pillars make, or the chain stood still a moment ago",
+                momentums * MOMENTUM
+            ),
+        }
+    }
+}
+
+/// Why a NoM node with this frontier momentum may not follow the chain at the local
+/// time `now`, if so. Nobody can then tell when a send will be confirmed, or see
+/// what the peer sends.
+///
+/// - Its frontier is older than the agreement lets it be
+///   ([`Terms::momentum_lag`]), or than anyone's may be if there is none. The node
+///   is behind or cut off from its peers, the chain stands still, or the local
+///   clock runs ahead.
+/// - Its last momentums came too slowly. The node of a pillar makes momentums
+///   also while it is cut off, or while it refuses the branch of the others
+///   because its own is too deep to give up
+///   (<https://github.com/zenon-network/go-zenon/issues/312>). Each of them is
+///   new, but only the slots of that pillar have one.
+pub(super) fn lag(
+    terms: Option<&Terms>,
+    node: &NomClient,
+    head: &MomentumHead,
+    now: i64,
+) -> Result<Option<Lag>, NomError> {
+    match since(terms, head.timestamp.try_into().unwrap_or(i64::MAX), now) {
+        None => slow(node, head),
+        old => Ok(old),
+    }
+}
+
+/// The first reason alone, for a frontier from `time`.
+fn since(terms: Option<&Terms>, time: i64, now: i64) -> Option<Lag> {
+    let most = terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag);
+    (now.saturating_sub(time) > most).then_some(Lag::Since(time))
+}
+
+/// What the newest momentum of a node says of its chain.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Head {
+    pub(super) height: u64,
+    pub(super) time: i64,
+    /// [`Lag::Slow`], if the chain is one that few pillars make.
+    pub(super) slow: Option<Lag>,
+}
+
+impl Head {
+    pub(super) fn of(node: &NomClient, head: &MomentumHead) -> Result<Self, NomError> {
+        Ok(Self {
+            height: head.height,
+            time: i64::try_from(head.timestamp).unwrap_or(i64::MAX),
+            slow: slow(node, head)?,
+        })
+    }
+
+    /// [`lag`], with what has been read.
+    pub(super) fn lag(&self, terms: Option<&Terms>, now: i64) -> Option<Lag> {
+        since(terms, self.time, now).or(self.slow)
+    }
+
+    /// Whether what the momentum at `height`, from `time`, has will stay: it has
+    /// `required` confirmations, and [`SETTLED`] of them at least, and the momentums
+    /// above it came at half the pace at least, the last [`SPAN`] if there are more.
+    /// The momentums below it say nothing of that. Most pillars may have made those,
+    /// and only one the others.
+    pub(super) fn settles(&self, height: u64, time: i64, required: u64) -> bool {
+        let Some(above) = self.height.checked_sub(height) else {
+            return false;
+        };
+        if above + 1 < required.max(SETTLED) {
+            return false;
+        }
+        if above >= SPAN {
+            return self.slow.is_none();
+        }
+        self.time.saturating_sub(time) <= (2 * MOMENTUM * above).cast_signed()
+    }
+}
+
+/// The second reason alone, which no clock has a say in.
+fn slow(node: &NomClient, head: &MomentumHead) -> Result<Option<Lag>, NomError> {
+    // The first momentum is the genesis, which can be much older than the second.
+    // A chain that has just begun has fewer, and they may not take longer.
+    let from = head.height.saturating_sub(SPAN).max(2);
+    let momentums = head.height.saturating_sub(from);
+    if momentums == 0 {
+        return Ok(None);
+    }
+    let before = node.momentum_time_at(from)?.ok_or(NomError::Response)?;
+    let took = head.timestamp.saturating_sub(before);
+    Ok((took > SPAN_TAKES).then_some(Lag::Slow { momentums, took }))
 }
 
 impl Placement for Nodes {

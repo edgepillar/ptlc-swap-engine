@@ -19,7 +19,7 @@
 use super::json;
 use crate::nom::{
     Hash, PTLC_CONTRACT,
-    client::{NomClient, NomError, ObservedBlock},
+    client::{Confirmation, NomClient, NomError, ObservedBlock},
 };
 
 /// The reads the removal check needs from a NoM node.
@@ -66,23 +66,27 @@ impl Removals {
         self.0.retain(|(gone, ..)| gone != id);
     }
 
-    /// Whether the receive that removed entry `id` from the account pool
-    /// has `required` confirmations.
+    /// The confirmation of a block at or above the receive that removed entry `id`
+    /// from the account pool, once it has `required` of them.
     pub(crate) fn deep_enough(
         &mut self,
         chain: &impl ContractChain,
         id: &Hash,
         required: u64,
-    ) -> Result<bool, NomError> {
+    ) -> Result<Option<Confirmation>, NomError> {
+        let deep = |block: &ObservedBlock| {
+            let taken = block.confirmation;
+            taken.filter(|taken| taken.confirmations >= required)
+        };
         if !chain.received_create(id)? {
             self.present(id);
-            return Ok(false);
+            return Ok(None);
         }
         if let Some(index) = self.0.iter().position(|(gone, ..)| gone == id) {
             let (_, height, hash) = self.0[index];
             match chain.contract_block(height)? {
                 Some(block) if block.hash == hash => {
-                    return Ok(super::deep_enough(Some(&block), required));
+                    return Ok(deep(&block));
                 }
                 _ => {
                     self.0.remove(index);
@@ -90,10 +94,10 @@ impl Removals {
             }
         }
         let Some(frontier) = chain.contract_frontier()? else {
-            return Ok(false);
+            return Ok(None);
         };
         self.0.push((*id, frontier.height, frontier.hash));
-        Ok(super::deep_enough(Some(&frontier), required))
+        Ok(deep(&frontier))
     }
 }
 
@@ -102,7 +106,6 @@ mod tests {
     use serde_json::value::RawValue;
 
     use super::*;
-    use crate::nom::client::Confirmation;
 
     const ID: Hash = [7; 32];
 
@@ -233,7 +236,8 @@ mod tests {
             removals.present(&ID);
             return false;
         }
-        removals.deep_enough(chain, &ID, required).unwrap()
+        let deep = removals.deep_enough(chain, &ID, required).unwrap();
+        deep.is_some()
     }
 
     /// The receive that removed the entry is dropped and a new one lands a

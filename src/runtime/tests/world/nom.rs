@@ -644,6 +644,13 @@ pub(super) struct Nom {
     pub(super) forked: u32,
     /// It makes no momentum in its own slots.
     pub(super) idles: bool,
+    /// A node on a branch of its own, which it makes longer as one of so many
+    /// pillars.
+    pub(super) alone: Option<(usize, i64)>,
+    /// From this seed, its slots are where go-zenon puts them
+    /// (`consensus/election_algorithm.go`), and not evenly apart: of 30 each, which
+    /// the pillars share, the order is shuffled.
+    pub(super) shuffled: Option<u64>,
     /// Whose the next slots are, the last one first.
     pub(super) turns: Vec<usize>,
     /// When the last message from one node to another arrives.
@@ -715,6 +722,8 @@ impl Nom {
             forks: false,
             forked: 0,
             idles: false,
+            alone: None,
+            shuffled: None,
             turns: Vec::new(),
             arrives: HashMap::new(),
             late: None,
@@ -803,6 +812,11 @@ impl Nom {
                 Event::Slot => {
                     self.push_out();
                     self.slot(at);
+                    if let Some((node, every)) = self.alone
+                        && self.is_its_slot(at / SLOT, every)
+                    {
+                        self.produce(node, at / 1_000);
+                    }
                     self.schedule(at + SLOT, Event::Slot);
                 }
                 Event::Others => {
@@ -914,6 +928,32 @@ impl Nom {
     /// The node has only the chain up to `height`, as one that starts anew.
     pub(super) fn falls_back(&mut self, node: usize, height: u64) {
         while self.nodes[node].head().height > height {
+            self.nodes[node].give_up();
+        }
+    }
+
+    /// Whether one of so many pillars makes the momentum of this slot.
+    fn is_its_slot(&self, slot: i64, pillars: i64) -> bool {
+        let Some(seed) = self.shuffled else {
+            return slot % pillars == 0;
+        };
+        let mut rng = Rng::new(seed ^ (slot / 30).cast_unsigned().wrapping_mul(0x9e37_79b9));
+        let mut slots: Vec<_> = (0..30).map(|slot| slot % pillars).collect();
+        for last in (1..slots.len()).rev() {
+            slots.swap(last, rng.range(0, last as i64) as usize);
+        }
+        slots[(slot % 30) as usize] == 0
+    }
+
+    /// The node gives up the branch of its own.
+    pub(super) fn rejoins(&mut self, node: usize) {
+        self.alone = None;
+        let on_the_chain = |nom: &Self| {
+            let head = nom.nodes[node].head();
+            let there = nom.nodes[0].momentum_at(head.height);
+            there.is_some_and(|there| there.hash == head.hash)
+        };
+        while !on_the_chain(self) {
             self.nodes[node].give_up();
         }
     }

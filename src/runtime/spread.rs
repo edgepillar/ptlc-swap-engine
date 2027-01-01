@@ -20,7 +20,12 @@
 
 use std::time::{Duration, Instant};
 
-use super::{Runtime, RuntimeError, Transport, clock, nodes, seek::Sought, since};
+use super::{
+    Runtime, RuntimeError, Transport, clock,
+    nodes::{self, Lag},
+    seek::Sought,
+    since,
+};
 use crate::{
     http::Limits,
     nom::{
@@ -28,7 +33,7 @@ use crate::{
         block::signed_form,
         client::{NomClient, NomError},
     },
-    session::{agreement::Terms, status::utc},
+    session::agreement::Terms,
 };
 
 /// How long such a node may take for an answer. The round waits for it.
@@ -101,14 +106,9 @@ impl Further {
         self.silent.is_some_and(|at| since(at) < AGAIN)
     }
 
-    /// Once in [`LOOK`], the time of its newest momentum if it may not follow
-    /// the chain at `now`. One that has passed the check of its chain is not left
+    /// Once in [`LOOK`], why it may not follow the chain at `now`, if so. One that has passed the check of its chain is not left
     /// alone if it does not answer this: a block may be on its way.
-    pub(super) fn behind_since(
-        &mut self,
-        terms: &Terms,
-        now: i64,
-    ) -> Result<Option<i64>, RuntimeError> {
+    pub(super) fn lag(&mut self, terms: &Terms, now: i64) -> Result<Option<Lag>, RuntimeError> {
         let lately = self.looked.is_some_and(|at| since(at) < LOOK);
         if lately || self.is_left_alone() {
             return Ok(None);
@@ -117,9 +117,8 @@ impl Further {
         if !self.fits(terms)? {
             return Ok(None);
         }
-        let time = self.node.frontier_momentum()?.timestamp;
-        let time = i64::try_from(time).unwrap_or(i64::MAX);
-        Ok((!nodes::follows(terms, time, now)).then_some(time))
+        let head = self.node.frontier_momentum()?;
+        Ok(nodes::lag(Some(terms), &self.node, &head, now)?)
     }
 
     /// Give it `block`, unless it has it or is left alone.
@@ -190,14 +189,11 @@ impl<T: Transport> Runtime<T> {
     /// Note each further node that may not follow the chain.
     fn look_at_the_further_nodes(&mut self, now: i64) {
         for index in 0..self.further.len() {
-            match self.further[index].behind_since(&self.terms, now) {
+            match self.further[index].lag(&self.terms, now) {
                 Ok(None) => {}
-                Ok(Some(time)) => self.notes.push(format!(
-                    "further NoM node {} may be of no help now: its newest momentum is from {}. \
-                     It is behind or has no peers, the chain stands still, or the local clock is \
-                     wrong",
-                    index + 1,
-                    utc(time)
+                Ok(Some(lag)) => self.notes.push(format!(
+                    "further NoM node {} may be of no help now: {lag}",
+                    index + 1
                 )),
                 Err(error) if error.is_transient() => self.notes.push(format!(
                     "further NoM node {} does not say how far it is: {error}",

@@ -501,7 +501,8 @@ It takes off what is damaged, and keeps the damaged file. Then start `run` at on
 | `no proof of work for difficulty ...` | Nothing: it goes on searching. Fused QSR avoids it. |
 | `further NoM node` ... `may be of no help now` | Look first whether your clock is right: if it is ahead, every node looks behind. If it is right, this node of `--also-rpc` is behind or cut off. If nothing is locked yet, stop `run` and start it again with another one there. The swap goes on without it as well, with one node fewer to rely on. |
 | `no momentum has taken` ... `yet` | Your node has no pillar among its peers. Connect it to one, or stop `run` and start it again with the `--rpc` of another node. |
-| the node's newest momentum is too old | Look whether the node has peers and is synced, and whether your clock is right. |
+| the node's newest momentum is too old, or its last ones came too slowly | Look whether the node has peers and is synced, and whether your clock is right. |
+| `the NoM node may not follow the chain: its last` ... `momentums took` ... | If it is the node of a pillar, it can be on a branch of its own. Stop `run` and start it again with the `--rpc` of another node. If the chain has only stood still, this passes within about two minutes. |
 | the account cannot pay more | Fuse more QSR for it. |
 | `could not reach the peer`, or the connection `ended without an answer` | Ask the other whether their `run` goes on, and look at your tunnel. |
 | messages `wait until the peer connects to this address` | Ask the other whether their `run` goes on, and whether it has your address. |

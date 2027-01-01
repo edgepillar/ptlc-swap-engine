@@ -15,7 +15,7 @@ use crate::{
     },
     runtime::{
         create_call,
-        holdings::{left_behind, unreceived},
+        holdings::{Lag, left_behind, unreceived},
         reclaim::{Open, ReclaimError, Step, open_entries, receive_by_hand, reclaim_by_hand},
         sender,
     },
@@ -176,6 +176,35 @@ fn an_entry_is_taken_back_by_hand() {
     }
 }
 
+/// The party's node goes on with a branch of its own, where the contract gives the
+/// tokens back. They are not back until the chain that the others make has that.
+#[test]
+fn an_entry_taken_back_on_a_branch_of_its_own_is_not_back() {
+    for (role, v1b) in NOM_LOCKS {
+        let party = ByHand::new(v1b, role);
+        party.pass_the_expiry();
+        {
+            let mut world = party.run.world.borrow_mut();
+            let (now, fault) = (world.now(), Fault::OwnBranch(role, 5));
+            world.faults.push((now, now + 30 * MINUTE, fault, false));
+            world.catch_up();
+        }
+        let mut steps = Vec::new();
+        for _ in 0..25 * 6 {
+            steps.push(party.step().unwrap());
+            party.pass(10);
+        }
+        assert_eq!(sent(&steps), (1, 1), "{role:?} {v1b} {steps:?}");
+        assert!(!steps.contains(&Step::Done));
+        assert_ne!(party.change(), [0, 0]);
+
+        party.pass(6 * 60);
+        let steps = party.to_the_end();
+        assert_eq!(sent(&steps), (1, 1), "{role:?} {v1b} {steps:?}");
+        assert_eq!(party.change(), [0, 0]);
+    }
+}
+
 /// This party has just unlocked the peer's entry and has nothing left but its keys.
 fn has_unlocked(v1b: bool, role: Role) -> ByHand {
     let mut run = swap(v1b);
@@ -287,20 +316,23 @@ fn a_node_that_is_behind_does_not_say_that_all_is_received() {
     let terms = change(&|agreement| (agreement.timing.confirm, agreement.timing.skew) = (90, 30));
     let elsewhere = change(&|agreement| agreement.genesis = [7; 32]);
     let now = |party: &ByHand| party.run.world.borrow().now() / 1_000;
-    let says = |party: &ByHand, terms: Option<&Terms>| {
-        let step = receive_by_hand(terms, &party.keys, &party.node, now(party), &mut Vec::new());
+    // Each call takes the node a moment, so the time is read once.
+    let says_at = |party: &ByHand, terms: Option<&Terms>, at: i64| {
+        let step = receive_by_hand(terms, &party.keys, &party.node, at, &mut Vec::new());
         step.map_err(|error| error.to_string())
     };
+    let says = |party: &ByHand, terms: Option<&Terms>| says_at(party, terms, now(party));
     let behind = RuntimeError::NomBehind.to_string();
     let time = party.time();
     // The agreement says how long a momentum may take. Without one, it is six minutes.
     for (known, longest) in [(Some(&terms), 120), (None, 360)] {
         party.pass(longest - (now(&party) - time));
-        assert_eq!(left_behind(known, &party.node, now(&party)).unwrap(), None);
-        assert_ne!(says(&party, known), Err(behind.clone()));
+        let at = now(&party);
+        assert_eq!(left_behind(known, &party.node, at).unwrap(), None);
+        assert_ne!(says_at(&party, known, at), Err(behind.clone()));
         party.pass(1);
         let since = left_behind(known, &party.node, now(&party)).unwrap();
-        assert_eq!(since, Some(time));
+        assert_eq!(since, Some(Lag::Since(time)));
         assert_eq!(says(&party, known), Err(behind.clone()));
     }
 
@@ -368,8 +400,14 @@ fn a_payment_that_a_reorganization_drops_is_not_received() {
                 }
             };
             if !taken.is_empty() {
+                // If his branch had no momentum, the other one has taken his answer
+                // after all.
+                let world = party.run.world.borrow();
+                let answered = world.nom.called_at(&party.account, &abi::UNLOCK);
+                assert_eq!(is_done, answered.is_some(), "{start} {taken:?}");
+                assert!(is_done || !has_both, "{start} {taken:?}");
+                drop(world);
                 assert_eq!(party.change() != had, is_done, "{start} {taken:?}");
-                assert_eq!(is_done, has_both, "{start} {taken:?}");
             }
             dropped += i32::from(!is_done);
             paid_twice += i32::from(taken.len() == 2);

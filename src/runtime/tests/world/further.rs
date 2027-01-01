@@ -197,7 +197,7 @@ fn a_further_node_that_gives_no_time_still_gets_a_block() {
     let look = |further: &mut spread::Further| {
         let now = world.borrow().now() / 1_000;
         let asked = world.borrow().asked;
-        let behind = further.behind_since(&terms, now).map_err(|_| ());
+        let behind = further.lag(&terms, now).map_err(|_| ());
         (behind, world.borrow().asked - asked)
     };
     // Two calls ask for its chain.

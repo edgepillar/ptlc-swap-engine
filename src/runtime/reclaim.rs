@@ -15,8 +15,12 @@
 use std::fmt;
 
 use super::{
-    RuntimeError, UNRECEIVED_PAGE, UNRECEIVED_PAGES, WORK_BUDGET, adopt, holdings::unreceived,
-    json, keystore, keystore::Keystore, nodes, sender, solve,
+    RuntimeError, UNRECEIVED_PAGE, UNRECEIVED_PAGES, WORK_BUDGET, adopt,
+    holdings::unreceived,
+    json, keystore,
+    keystore::Keystore,
+    nodes::{self, Head, SETTLED},
+    sender, solve,
 };
 use crate::{
     nom::{
@@ -31,9 +35,6 @@ use crate::{
 
 /// How many blocks below the account's newest are looked at.
 const BLOCKS: u64 = 128;
-/// So many momentums settle the receive, or as many as the agreement says if
-/// that is more.
-const SETTLED: u64 = 6;
 
 /// What a step came to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -143,6 +144,7 @@ pub fn reclaim_by_hand(
         None if head.chain_id == 1 => return Err(RuntimeError::Network.into()),
         None => {}
     }
+    let newest = Head::of(node, &head)?;
     let account = Account {
         keys,
         node,
@@ -169,7 +171,7 @@ pub fn reclaim_by_hand(
     }
     // The contract pays a Create back that comes at its expiry or later.
     if let Some(payout) = account.paid_by(&create) {
-        return account.collect(payout, &own);
+        return account.collect(payout, &own, newest);
     }
     let call = abi::reclaim(id);
     let (mut waits, mut refused_at) = (false, None);
@@ -181,7 +183,7 @@ pub fn reclaim_by_hand(
             continue;
         };
         if let Some(payout) = account.paid_by(&judged) {
-            return account.collect(payout, &own);
+            return account.collect(payout, &own, newest);
         }
         let taken = judged.confirmation.map(|taken| taken.momentum_timestamp);
         refused_at = refused_at.max(taken);
@@ -244,6 +246,8 @@ pub fn receive_by_hand(
         None if head.chain_id == 1 => return Err(RuntimeError::Network.into()),
         None => {}
     }
+    // Before the blocks. What the node shows is received whatever this says.
+    let newest = Head::of(node, &head);
     let account = Account {
         keys,
         node,
@@ -253,10 +257,7 @@ pub fn receive_by_hand(
     };
     let (sends, more) = unreceived(node, &account.address, UNRECEIVED_PAGES)?;
     let own = account.blocks()?;
-    let mut waits = own.iter().any(|block| {
-        let depth = block.confirmation.map_or(0, |at| at.confirmations);
-        received(block).is_some() && depth < account.settled
-    });
+    let mut waits = false;
     // What fails for one payment does not hold up the others.
     let mut failed: Option<RuntimeError> = None;
     let paid = sends
@@ -295,10 +296,14 @@ pub fn receive_by_hand(
             Err(error) => failed = failed.or(Some(error)),
         }
     }
-    let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-    match failed {
-        Some(error) => Err(error.into()),
-        None if !nodes::is_recent(terms, time, now) => Err(RuntimeError::NomBehind.into()),
+    if let Some(error) = failed {
+        return Err(error.into());
+    }
+    let newest = newest?;
+    let mut receives = own.iter().filter(|block| received(block).is_some());
+    waits |= receives.any(|block| !account.has_settled(block, newest));
+    match newest.lag(terms, now) {
+        Some(_) => Err(RuntimeError::NomBehind.into()),
         None if waits => Ok(Step::Waits),
         None => {
             for payment in taken.iter() {
@@ -526,17 +531,31 @@ impl Account<'_> {
         as_hex(payout["hash"].as_str()?).ok()
     }
 
+    /// Whether no branch can take the block away any more.
+    fn has_settled(&self, block: &ObservedBlock, newest: Head) -> bool {
+        block.confirmation.is_some_and(|taken| {
+            newest.settles(
+                taken.momentum_height,
+                taken.momentum_timestamp,
+                self.settled,
+            )
+        })
+    }
+
     /// Receive `payout`, unless one of the account's `own` blocks does.
-    fn collect(&self, payout: Hash, own: &[ObservedBlock]) -> Result<Step, ReclaimError> {
+    fn collect(
+        &self,
+        payout: Hash,
+        own: &[ObservedBlock],
+        newest: Head,
+    ) -> Result<Step, ReclaimError> {
         let Some(sent) = self.node.account_block(&payout)? else {
             return Ok(Step::Waits);
         };
         if let Some(receive) = sent.paired() {
-            let depth = receive.confirmation.map_or(0, |at| at.confirmations);
-            return Ok(if depth >= self.settled {
-                Step::Done
-            } else {
-                Step::Waits
+            return Ok(match self.has_settled(&receive, newest) {
+                true => Step::Done,
+                false => Step::Waits,
             });
         }
         if own.iter().any(|block| received(block) == Some(payout)) {

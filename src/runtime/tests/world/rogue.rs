@@ -1343,6 +1343,7 @@ fn hits(trouble: &mut Trouble, role: Role) {
             | Fault::NodeHangs(whose)
             | Fault::BitcoinHangs(whose)
             | Fault::NodeCutOff(whose)
+            | Fault::OwnBranch(whose, _)
             | Fault::NoPillar(whose)
             | Fault::Slow(whose, _)
             | Fault::Lossy(whose, _)

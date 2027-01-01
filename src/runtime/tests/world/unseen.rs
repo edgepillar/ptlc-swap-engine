@@ -217,12 +217,13 @@ fn bob_reads_of_an_entry_that_he_never_saw() {
     }
 }
 
-/// His node hides her Unlock, is cut off from the others, or is down. A further
-/// node shows it to him, and he answers by himself.
+/// His node hides her Unlock, is cut off from the others, is down, or goes on with
+/// a branch of its own, as one of 5 pillars or of 30. A further node shows it to
+/// him, and he answers by himself.
 #[test]
 fn a_further_node_shows_bob_the_unlock() {
     for v1b in [false, true] {
-        for trouble in 0..3 {
+        for trouble in 0..5 {
             let context = format!("{v1b} {trouble}");
             let run = quiet(v1b);
             run.world.borrow_mut().plan.further[1] = true;
@@ -230,7 +231,8 @@ fn a_further_node_shows_bob_the_unlock() {
             let told = ["sent ShortFunded", "sent NomFunded"][usize::from(v1b)];
             assert!(run.until(|run| run.noted(Role::Bob, told)), "{context}");
             let hides = Some((Role::Bob, places(&run).to_vec()));
-            // It comes back in time for his answer, and no earlier.
+            // It comes back in time for his answer, and no earlier. In v1a, he has
+            // taken his entry back on a branch of its own by then.
             let back = (deadline(&run) - 600) * 1_000;
             {
                 let mut world = run.world.borrow_mut();
@@ -238,7 +240,9 @@ fn a_further_node_shows_bob_the_unlock() {
                 let fault = match trouble {
                     0 => None,
                     1 => Some(Fault::NodeCutOff(Role::Bob)),
-                    _ => Some(Fault::NodeStops(Role::Bob)),
+                    2 => Some(Fault::NodeStops(Role::Bob)),
+                    3 => Some(Fault::OwnBranch(Role::Bob, 5)),
+                    _ => Some(Fault::OwnBranch(Role::Bob, 30)),
                 };
                 match fault {
                     None => world.hides = hides,

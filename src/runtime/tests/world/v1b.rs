@@ -245,7 +245,7 @@ pub(super) fn plan_for(rng: &mut Rng, terms: &Terms, asked: &Terms) -> Plan {
     });
     let quick = expiry - CONFIRM - SKEW - SPLIT;
     let pillars = rng.range(2, 4) as usize;
-    let lonely = lonely(rng, expiry, end, away[0]);
+    let lonely = lonely(rng, asked.confirmations as i64, expiry, end, away[0]);
     let dearest = [5, 60, 150][rng.range(0, 2) as usize];
     // The agreed fee pays six sat/vB for a claim or a refund. Where a block can
     // cost more, a party needs a bump. Some allow just what the dearest block

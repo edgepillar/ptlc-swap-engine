@@ -8,8 +8,8 @@
   {
    "id": "RC1 an own payout that is in after one momentum",
    "file": "src/runtime.rs",
-   "old": "                owed |= depth.is_none_or(|depth| depth < self.terms.confirmations());\n",
-   "new": ""
+   "old": "                    Some(taken) => !self.is_final(&taken)?,\n",
+   "new": "                    Some(_) => false,\n"
   },
   {
    "id": "RC2 someone else's payout that is in after one momentum",

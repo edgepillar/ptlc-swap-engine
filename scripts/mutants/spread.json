@@ -8,8 +8,8 @@
   {
    "id": "SP1 blocks that go to no further node",
    "file": "src/runtime.rs",
-   "old": "        self.spread(now);\n        match self.nodes.check(&self.terms) {\n",
-   "new": "        match self.nodes.check(&self.terms) {\n"
+   "old": "        self.spread(now);\n        self.note_a_slow_chain();\n",
+   "new": "        self.note_a_slow_chain();\n"
   },
   {
    "id": "SP2 a further node that is asked again at once",
@@ -134,8 +134,8 @@
   {
    "id": "SP22 each further node said to be behind",
    "file": "src/runtime/spread.rs",
-   "old": "(!nodes::follows(terms, time, now)).then_some(time)",
-   "new": "Some(time)"
+   "old": "        Ok(nodes::lag(Some(terms), &self.node, &head, now)?)\n",
+   "new": "        Ok(Some(Lag::Since(i64::try_from(head.timestamp).unwrap_or(i64::MAX))))\n"
   },
   {
    "id": "SP23 one that is behind is asked once for good",
@@ -158,8 +158,8 @@
   {
    "id": "SP26 a further node on another chain is asked for its time",
    "file": "src/runtime/spread.rs",
-   "old": "        if !self.fits(terms)? {\n            return Ok(None);\n        }\n        let time",
-   "new": "        let time"
+   "old": "        if !self.fits(terms)? {\n            return Ok(None);\n        }\n        let head",
+   "new": "        let head"
   }
  ]
 }
