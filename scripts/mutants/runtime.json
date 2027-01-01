@@ -724,14 +724,14 @@
   {
    "id": "RG120 an Unlock judged by the newest momentum",
    "file": "src/runtime.rs",
-   "old": "        let Some(height) = head.height.checked_sub(least - 1) else {\n",
+   "old": "        let Some(height) = head.height.checked_sub(above) else {\n",
    "new": "        let Some(height) = head.height.checked_sub(0) else {\n"
   },
   {
    "id": "RG121 an Unlock judged by a momentum one deeper than agreed",
    "file": "src/runtime.rs",
-   "old": "        let Some(height) = head.height.checked_sub(least - 1) else {\n",
-   "new": "        let Some(height) = head.height.checked_sub(least) else {\n"
+   "old": "            true => agreed - 1,\n            false => agreed.max(nodes::SURE),\n",
+   "new": "            true => agreed,\n            false => agreed.max(nodes::SURE),\n"
   },
   {
    "id": "RG122 an Unlock judged by a momentum from before the expiry",
@@ -838,14 +838,14 @@
   {
    "id": "RG139 a momentum of a slow branch noted as final",
    "file": "src/runtime.rs",
-   "old": "        if self.newest()?.slow.is_some() {\n            return Ok(());\n        }\n",
-   "new": ""
+   "old": "        if !is_the_peers && self.newest()?.slow.is_some() {\n",
+   "new": "        if false && self.newest()?.slow.is_some() {\n"
   },
   {
    "id": "RG140 an Unlock too late for good on a slow branch",
    "file": "src/runtime.rs",
-   "old": "            |time: &i64| self.takes_agreed_for_final() || head.settles(height, *time, agreed);\n",
-   "new": "            |time: &i64| true || head.settles(height, *time, agreed);\n"
+   "old": "        let stays = |time: &i64| self.takes_agreed_for_final() || head.is_in_pace(above, *time);\n",
+   "new": "        let stays = |_: &i64| true;\n"
   },
   {
    "id": "RG141 what ends a leg counted at any pace",
@@ -892,8 +892,8 @@
   {
    "id": "RG148 a pace ten seconds slower for what ends a leg",
    "file": "src/runtime/nodes.rs",
-   "old": "        self.time.saturating_sub(time) <= (2 * MOMENTUM * above).cast_signed()\n",
-   "new": "        self.time.saturating_sub(time) <= (2 * MOMENTUM * above).cast_signed() + 10\n"
+   "old": "        self.time.saturating_sub(time) <= (2 * MOMENTUM * momentums).cast_signed()\n",
+   "new": "        self.time.saturating_sub(time) <= (2 * MOMENTUM * momentums).cast_signed() + 10\n"
   },
   {
    "id": "RG149 the time since the send counted for all momentums",
@@ -916,8 +916,56 @@
   {
    "id": "RG152 Bob tells Alice nothing although she has his entry",
    "file": "src/runtime.rs",
-   "old": "        if self.session().summary().short == LegEnd::Redeemed {\n            return true;\n        }\n",
-   "new": ""
+   "old": "        if is_over || self.session().summary().short == LegEnd::Redeemed {\n",
+   "new": "        if is_over {\n"
+  },
+  {
+   "id": "RG153 the peer's entry on a slow branch not noted",
+   "file": "src/runtime.rs",
+   "old": "        if !is_the_peers && self.newest()?.slow.is_some() {\n",
+   "new": "        if self.newest()?.slow.is_some() {\n"
+  },
+  {
+   "id": "RG154 Bob tells Alice nothing although his entry has expired",
+   "file": "src/runtime.rs",
+   "old": "        if is_over || self.session().summary().short == LegEnd::Redeemed {\n",
+   "new": "        if self.session().summary().short == LegEnd::Redeemed {\n"
+  },
+  {
+   "id": "RG155 Bob tells Alice of his entry ten seconds before it is over",
+   "file": "src/runtime.rs",
+   "old": "        let is_over = now >= reclaim_from(&self.terms, LegId::Short);\n",
+   "new": "        let is_over = now + 10 >= reclaim_from(&self.terms, LegId::Short);\n"
+  },
+  {
+   "id": "RG156 a Create that the chain never took waited for",
+   "file": "src/runtime.rs",
+   "old": "                    if self.was_never_made(leg, &id, now)? {\n",
+   "new": "                    if false && self.was_never_made(leg, &id, now)? {\n"
+  },
+  {
+   "id": "RG157 a Create that was not confirmed yet given up",
+   "file": "src/runtime.rs",
+   "old": "send.intent == create && send.confirmed) else {\n",
+   "new": "send.intent == create) else {\n"
+  },
+  {
+   "id": "RG158 a Create given up by a momentum from before the expiry",
+   "file": "src/runtime.rs",
+   "old": "        let sure = self.newest_sure()?.filter(|(_, time)| *time >= from);\n",
+   "new": "        let sure = self.newest_sure()?.filter(|(_, time)| *time + 10 >= from);\n"
+  },
+  {
+   "id": "RG159 a Create given up that the node has",
+   "file": "src/runtime.rs",
+   "old": "        if self.held(send)?.is_some() {\n            return Ok(false);\n        }\n        let lapsed",
+   "new": "        let lapsed"
+  },
+  {
+   "id": "RG160 what the chain does not have told from 35 momentums",
+   "file": "src/runtime/nodes.rs",
+   "old": "pub(super) const SURE: u64 = 36;\n",
+   "new": "pub(super) const SURE: u64 = 35;\n"
   }
  ]
 }

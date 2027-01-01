@@ -501,6 +501,14 @@ fn entry_expiry(terms: &Terms, leg: LegId) -> i64 {
     }
 }
 
+/// From when on the funder of `leg` takes its NoM entry back, and nobody unlocks it.
+fn reclaim_from(terms: &Terms, leg: LegId) -> i64 {
+    match terms {
+        Terms::V1a(agreement) => agreement.reclaim_from(leg),
+        Terms::V1b(agreement) => agreement.reclaim_from(),
+    }
+}
+
 /// The watches among `actions` on the confirmation of our own Unlock or
 /// Reclaim of `leg`'s entry.
 pub(crate) fn own_confirmations(actions: &[Action], leg: LegId) -> Vec<Action> {
@@ -1185,6 +1193,9 @@ impl<T: Transport> Runtime<T> {
                         false => self.terms.confirmations(),
                     };
                     self.newest()?;
+                    if self.was_never_made(leg, &id, now)? {
+                        return Ok(true);
+                    }
                     let deep = self.removals.deep_enough(self.nodes.nom()?, &id, least)?;
                     // The contract's frontier was read after `getById`. If a
                     // reorganization in between brought the entry back, the
@@ -1423,8 +1434,10 @@ impl<T: Transport> Runtime<T> {
         if self.watch.momentum(id).is_some() {
             return Ok(());
         }
-        // Nothing of a branch that few pillars make is noted.
-        if self.newest()?.slow.is_some() {
+        // Of a branch that few pillars make, only the peer's entry is noted. It counts
+        // there too, and nothing may be given for it once it is gone with the branch.
+        let is_the_peers = self.session().peers_entry() == Some(*id);
+        if !is_the_peers && self.newest()?.slow.is_some() {
             return Ok(());
         }
         let required = self.terms.confirmations();
@@ -1858,11 +1871,13 @@ impl<T: Transport> Runtime<T> {
     /// node follows its chain, and in v1b until his claim could go out. If
     /// that comes too late, he reclaims the entry.
     ///
-    /// Once she has his entry, nothing is left to wait for. In v1a he needs what the
-    /// message has to read `t`, and a process that starts from an older copy of his
-    /// directory has not made it yet.
+    /// Once she has his entry, or can have it no more, nothing is left to wait for. In
+    /// v1a he needs what the message has to read `t`, and a process that starts from an
+    /// older copy of his directory has not made it yet. She may have taken the entry
+    /// right before it expired.
     fn may_invite_unlock(&mut self, now: i64) -> bool {
-        if self.session().summary().short == LegEnd::Redeemed {
+        let is_over = now >= reclaim_from(&self.terms, LegId::Short);
+        if is_over || self.session().summary().short == LegEnd::Redeemed {
             return true;
         }
         let obstacle = self.nodes_answer(now).and_then(|()| self.spend_obstacle());
@@ -2865,9 +2880,8 @@ impl<T: Transport> Runtime<T> {
     /// Record that our Unlock of the peer's entry `id` is too late for good,
     /// if it is. Returns whether it is.
     ///
-    /// The newest momentum that has the agreement's confirmations must be
-    /// from `from`, past the expiry, or later. No reorganization takes it
-    /// away, nor any below it. Our Unlock is looked for only after that
+    /// The newest momentum that stays ([`Runtime::newest_sure`]) must be from
+    /// `from`, past the expiry, or later. Our Unlock is looked for only after that
     /// momentum was read. So if one up to there holds it, or a block that it
     /// replaced, the node shows that. Its confirmations may be fewer than
     /// agreed for a while, when the chain has just lost its newest momentums:
@@ -2882,7 +2896,7 @@ impl<T: Transport> Runtime<T> {
         now: i64,
     ) -> Result<bool, RuntimeError> {
         let node = self.nodes.nom()?;
-        let Some((final_height, momentum_timestamp)) = self.newest_final()? else {
+        let Some((final_height, momentum_timestamp)) = self.newest_sure()? else {
             return Ok(false);
         };
         if momentum_timestamp < from {
@@ -2916,6 +2930,40 @@ impl<T: Transport> Runtime<T> {
         self.notes.push(format!(
             "no momentum took our Unlock of {} before it expired: too late for good",
             short(&id)
+        ));
+        Ok(changed)
+    }
+
+    /// Record that the chain never took our Create of entry `id`, if that is so and can
+    /// no longer change. Returns whether it is.
+    ///
+    /// The session has the Create confirmed, from a branch that the node has given up,
+    /// so it does not go out again. Nothing of ours is in the contract then, and no
+    /// Reclaim would ever find anything. This goes by the same momentum as
+    /// [`Runtime::judge_lapse`], and looks for the Create only after that was read.
+    fn was_never_made(&mut self, leg: LegId, id: &Hash, now: i64) -> Result<bool, RuntimeError> {
+        let create = Publish::Create { leg }.intent();
+        let mut sends = self.journal.prepared_sends().iter();
+        let Some(send) = sends.find(|send| send.intent == create && send.confirmed) else {
+            return Ok(false);
+        };
+        let from = reclaim_from(&self.terms, leg);
+        let sure = self.newest_sure()?.filter(|(_, time)| *time >= from);
+        let Some((_, momentum_timestamp)) = sure else {
+            return Ok(false);
+        };
+        if self.held(send)?.is_some() {
+            return Ok(false);
+        }
+        let lapsed = Event::Lapsed {
+            leg,
+            momentum_timestamp,
+        };
+        let changed = self.record(lapsed, now)?;
+        self.notes.push(format!(
+            "our {create:?} {} was only in a branch that the node has given up: nothing of it is \
+             in the contract",
+            short(id)
         ));
         Ok(changed)
     }
@@ -3022,8 +3070,8 @@ impl<T: Transport> Runtime<T> {
     }
 
     /// Whether a block with this confirmation stays where it is ([`Head::settles`]).
-    /// What ends a leg has to: nobody does it again once it is journaled. No
-    /// deadline waits for that.
+    /// What ends a leg has to: nobody does it again once it is journaled. What a party
+    /// has to answer in time does not wait for that.
     ///
     /// A momentum that stays keeps all below it. Without that, the pace could say of
     /// an entry's end that it stays, and not of the Unlock below that brought it about,
@@ -3043,22 +3091,22 @@ impl<T: Transport> Runtime<T> {
         Ok(true)
     }
 
-    /// The height and the time of the newest momentum that stays where it is, if
-    /// there is one.
-    fn newest_final(&self) -> Result<Option<(u64, i64)>, RuntimeError> {
+    /// The height and the time of a momentum that stays where it is, if one is known.
+    /// This is for what the chain does not have up to there. Any six momentums in a row
+    /// that keep the pace would do for [`Runtime::is_final`], and a branch of one pillar
+    /// has such six now and then. So this takes more of them.
+    fn newest_sure(&self) -> Result<Option<(u64, i64)>, RuntimeError> {
         let (head, agreed) = (self.newest()?, self.terms.confirmations());
-        let least = match self.takes_agreed_for_final() {
-            true => agreed,
-            false => agreed.max(nodes::SETTLED),
+        let above = match self.takes_agreed_for_final() {
+            true => agreed - 1,
+            false => agreed.max(nodes::SURE),
         };
-        // The newest momentum counts as one confirmation.
-        let Some(height) = head.height.checked_sub(least - 1) else {
+        let Some(height) = head.height.checked_sub(above) else {
             return Ok(None);
         };
         let time = self.nodes.nom()?.momentum_time_at(height)?;
         let time = time.and_then(|time| i64::try_from(time).ok());
-        let stays =
-            |time: &i64| self.takes_agreed_for_final() || head.settles(height, *time, agreed);
+        let stays = |time: &i64| self.takes_agreed_for_final() || head.is_in_pace(above, *time);
         Ok(time.filter(stays).map(|time| (height, time)))
     }
 

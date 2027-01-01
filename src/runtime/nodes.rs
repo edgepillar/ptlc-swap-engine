@@ -27,6 +27,10 @@ use crate::{
 /// So many confirmations at least has what ends a leg, or a payout's receive,
 /// before nobody looks at it again.
 pub(super) const SETTLED: u64 = 6;
+/// So many momentums above it has one before a party goes by what the chain up to there
+/// does not have. A branch of one pillar never has so many in twice the time, if there
+/// are three pillars or more: 10 in each 30 slots are the most that one of them gets.
+pub(super) const SURE: u64 = 36;
 /// So many momentums show the pace of a node's chain.
 const SPAN: u64 = 12;
 /// How many seconds they may take: twice as long as if no slot stays empty. In
@@ -259,7 +263,13 @@ impl Head {
         if above >= SPAN {
             return self.slow.is_none();
         }
-        self.time.saturating_sub(time) <= (2 * MOMENTUM * above).cast_signed()
+        self.is_in_pace(above, time)
+    }
+
+    /// Whether the last `momentums`, after one from `time`, came at half the pace at
+    /// least.
+    pub(super) fn is_in_pace(&self, momentums: u64, time: i64) -> bool {
+        self.time.saturating_sub(time) <= (2 * MOMENTUM * momentums).cast_signed()
     }
 }
 

@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Event, Fault, Intent, Role, Session,
+    Event, Fault, Intent, Publish, Role, Session,
     agreement::{AgreementError, Terms},
     message::Body,
 };
@@ -428,6 +428,13 @@ impl Effects {
             Event::Confirmed { intent, .. } => {
                 for send in &mut self.prepared {
                     send.confirmed |= send.intent == *intent;
+                }
+            }
+            // Of its own leg, a party learns that the chain never took the Create.
+            Event::Lapsed { leg, .. } => {
+                let create = Publish::Create { leg: *leg }.intent();
+                for send in &mut self.prepared {
+                    send.confirmed &= send.intent != create;
                 }
             }
             _ => {}

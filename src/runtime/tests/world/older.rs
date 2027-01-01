@@ -543,17 +543,19 @@ fn adopts_in(run: &Run, role: Role, at: [&PathBuf; 2], id: &Hash) -> Result<(), 
 
 /// Other software sends this call of the contract from Bob's account.
 fn sends(run: &Run, call: ContractCall) -> Hash {
-    sends_to(run, Role::Bob, PTLC_CONTRACT, call)
+    sends_to(run, [Role::Bob; 2], PTLC_CONTRACT, call)
 }
 
-fn sends_to(run: &Run, role: Role, to: Address, (amount, token, data): ContractCall) -> Hash {
+/// Other software sends this from the account of `whose`, to the node of `at`.
+pub(super) fn sends_to(run: &Run, [whose, at]: [Role; 2], to: Address, call: ContractCall) -> Hash {
+    let (amount, token, data) = call;
     let folder = {
         let mut world = run.world.borrow_mut();
-        world.acts = role;
-        world.party(role).folder.clone()
+        world.acts = at;
+        world.party(whose).folder.clone()
     };
     let keys = Keystore::open(&folder).unwrap();
-    let node = node(role);
+    let node = node(at);
     let own = keys.account().address();
     let chain_id = node.frontier_momentum().unwrap().chain_id;
     let position = node.next_position(chain_id, &own).unwrap();
@@ -863,10 +865,10 @@ fn a_create_that_differs_in_one_thing_is_not_adopted() {
                 "expiry",
                 sends(&run, create_call(&later, LegId::Short).unwrap()),
             ),
-            ("address", sends_to(&run, Role::Bob, elsewhere, call())),
+            ("address", sends_to(&run, [Role::Bob; 2], elsewhere, call())),
             (
                 "account",
-                sends_to(&run, Role::Alice, PTLC_CONTRACT, call()),
+                sends_to(&run, [Role::Alice; 2], PTLC_CONTRACT, call()),
             ),
         ];
         let his = sends(&run, call());

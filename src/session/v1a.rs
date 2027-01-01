@@ -183,8 +183,8 @@ pub(super) struct ChainSend {
     /// The blocks that `hash` replaced. One of them can still be confirmed
     /// in its place.
     earlier: Vec<Hash>,
-    /// An Unlock that no momentum took before the entry's expiry, so that
-    /// the contract refuses it from now on.
+    /// An Unlock or a Create that no momentum took before the entry's expiry,
+    /// so that the contract refuses it from now on.
     lapsed: bool,
 }
 
@@ -238,8 +238,8 @@ impl ChainSend {
         Ok(())
     }
 
-    /// Note that no momentum up to one at `timestamp` took this Unlock. That
-    /// rules it out if the momentum is not from before `from`.
+    /// Note that no momentum up to one at `timestamp` took this Unlock or
+    /// Create. That rules it out if the momentum is not from before `from`.
     fn lapse(&mut self, timestamp: i64, from: i64) -> Result<(), Fault> {
         if timestamp < from {
             return Err(Fault::Conflict);
@@ -308,9 +308,23 @@ impl Funded {
         }
     }
 
-    /// The contract refuses a Create confirmed at or after its expiry.
+    /// The contract refuses a Create confirmed at or after its expiry, and so one
+    /// that is in no momentum by then.
     pub(super) fn refused(&self, expiry: i64) -> bool {
-        self.presence == Presence::Unseen && self.create.confirmed_from(expiry)
+        self.presence == Presence::Unseen
+            && (self.create.confirmed_from(expiry) || self.create.lapsed)
+    }
+
+    /// The Create was confirmed, and its entry may have been there, in a branch that
+    /// the node has given up. The chain never took it, and it is too late now: see
+    /// [`Event::Lapsed`].
+    pub(super) fn never_made(&mut self, timestamp: i64, from: i64) -> Result<(), Fault> {
+        if self.create.confirmed.is_none() || self.presence == Presence::Gone {
+            return Err(Fault::Unrequested);
+        }
+        self.create.lapse(timestamp, from)?;
+        self.presence = Presence::Unseen;
+        Ok(())
     }
 
     /// Whether the entry is gone, and no Reclaim of this role took it, or may
@@ -708,7 +722,13 @@ impl Alice {
                     *momentum_timestamp,
                 )
             }
-            Event::Lapsed { .. } => Err(Fault::Unexpected),
+            Event::Lapsed {
+                leg: LegId::Long,
+                momentum_timestamp,
+            } => {
+                let from = self.agreement.reclaim_from(LegId::Long);
+                self.long.never_made(*momentum_timestamp, from)
+            }
             Event::Entry { leg, id, entry } => {
                 let matches = entry
                     .as_ref()
@@ -1045,7 +1065,13 @@ impl Bob {
                     *momentum_timestamp,
                 )
             }
-            Event::Lapsed { .. } => Err(Fault::Unexpected),
+            Event::Lapsed {
+                leg: LegId::Short,
+                momentum_timestamp,
+            } => {
+                let from = self.agreement.reclaim_from(LegId::Short);
+                self.short.never_made(*momentum_timestamp, from)
+            }
             Event::Entry { leg, id, entry } => {
                 let matches = entry
                     .as_ref()

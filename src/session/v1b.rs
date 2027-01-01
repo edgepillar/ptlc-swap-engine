@@ -1009,6 +1009,13 @@ impl Bob {
                 intent: Intent::ReclaimShort,
                 executed,
             } => self.nom.record_verdict(*executed),
+            Event::Lapsed {
+                leg: LegId::Short,
+                momentum_timestamp,
+            } => {
+                let from = self.agreement.reclaim_from();
+                self.nom.never_made(*momentum_timestamp, from)
+            }
             Event::BitcoinTx {
                 intent: Intent::ClaimBitcoin,
                 confirmations,

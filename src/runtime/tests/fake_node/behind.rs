@@ -586,20 +586,65 @@ fn a_slow_branch_gives_no_unlock_up() {
     assert!(alice.session().revealed());
     forget_sends(&swap, Role::Alice);
     alice.assumes_final = false;
-    // Of six confirmations, the oldest momentum is five below the newest.
+    // It goes by the momentum with 36 above it.
     let from = swap.agreement.reclaim_from();
-    for (now, took, is_over) in [
-        (from + 120, 252, false),
-        (from + 49, 120, false),
-        (from + 50, 120, true),
+    for (now, twelve_took, is_over) in [
+        (from + 760, 252, false),
+        (from + 719, 240, false),
+        (from + 359, 120, false),
+        (from + 360, 120, true),
     ] {
-        slow(&swap.node, now, took);
+        slow(&swap.node, now, twelve_took);
         alice.round(now).unwrap();
         assert_eq!(
             noted(&mut alice, "too late for good"),
             is_over,
-            "{now} {took}"
+            "{now} {twelve_took}"
         );
+    }
+}
+
+/// Only a branch that the node has given up had his Create, and his journal has it
+/// confirmed. Once his entry has expired, no chain can take that Create any more, and
+/// he waits for nothing. He goes by a chain that most pillars make, as it is at the
+/// same moment.
+#[test]
+fn a_create_that_the_chain_never_took_ends_the_leg() {
+    let from = bitcoin_agreement().reclaim_from();
+    let is_over = |now: i64, twelve_took: u64, there: &str| {
+        let swap = Swap::new(bitcoin_agreement());
+        let at = swap.early();
+        let id = swap.bob_creates(at);
+        swap.entry_is_live(id, at + 1, at + 1);
+        let id = encode::hex(&id);
+        {
+            let mut node = swap.node.lock().unwrap();
+            if there != "entry" {
+                node.entries.remove(&id).unwrap();
+            }
+            if there != "block" {
+                node.blocks.remove(&id).unwrap();
+            }
+        }
+        let mut bob = swap.start(Role::Bob).unwrap();
+        bob.assumes_final = false;
+        slow(&swap.node, now, twelve_took);
+        let _ = bob.round(now);
+        let is_told = noted(&mut bob, "was only in a branch that the node has given up");
+        let short = bob.session().summary().short;
+        assert_eq!(is_told, short == LegEnd::NotFunded, "{short:?}");
+        is_told
+    };
+    for (now, twelve_took, there, expected) in [
+        (from + 360, 120, "", true),
+        (from + 359, 120, "", false),
+        (from + 720, 240, "", true),
+        (from + 732, 244, "", false),
+        (from + 360, 120, "block", false),
+        (from + 360, 120, "entry", false),
+    ] {
+        let given = is_over(now, twelve_took, there);
+        assert_eq!(given, expected, "{} {twelve_took} {there}", now - from);
     }
 }
 

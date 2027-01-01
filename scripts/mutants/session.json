@@ -418,6 +418,30 @@
    "file": "src/session/v1a.rs",
    "old": "            || confirmed_at.is_some_and(|timestamp| timestamp < expiry) && !self.in_time(expiry)\n",
    "new": ""
+  },
+  {
+   "id": "F1 a Create never confirmed taken for one that the chain never took",
+   "file": "src/session/v1a.rs",
+   "old": "        if self.create.confirmed.is_none() || self.presence == Presence::Gone {\n",
+   "new": "        if self.presence == Presence::Gone {\n"
+  },
+  {
+   "id": "F2 an entry that is gone taken for one that never was",
+   "file": "src/session/v1a.rs",
+   "old": "        if self.create.confirmed.is_none() || self.presence == Presence::Gone {\n",
+   "new": "        if self.create.confirmed.is_none() {\n"
+  },
+  {
+   "id": "F3 an entry that never was still waited for",
+   "file": "src/session/v1a.rs",
+   "old": "            && (self.create.confirmed_from(expiry) || self.create.lapsed)\n",
+   "new": "            && self.create.confirmed_from(expiry)\n"
+  },
+  {
+   "id": "F4 an entry that never was still live",
+   "file": "src/session/v1a.rs",
+   "old": "        self.create.lapse(timestamp, from)?;\n        self.presence = Presence::Unseen;\n",
+   "new": "        self.create.lapse(timestamp, from)?;\n"
   }
  ]
 }

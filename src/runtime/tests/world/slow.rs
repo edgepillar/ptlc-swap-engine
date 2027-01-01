@@ -5,16 +5,25 @@
 //! party that has to answer cannot wait until most pillars are back.
 
 use super::{
-    older::{adopts, bob_is_away, copy, from_now_on, go_on_from, refused, swap},
+    older::{adopts, bob_is_away, copy, from_now_on, go_on_from, refused, sends_to, swap},
     trial::{MINUTE, SETTLED, ended},
     *,
 };
-use crate::session::LegEnd;
+use crate::{
+    nom::{PTLC_CONTRACT, ZNN, amount_from_u128},
+    runtime::create_call,
+    session::{LegEnd, LegId, message::Body, v1a::pre_sign},
+};
 
 /// From now on, two slots in five have a momentum.
 fn thin(run: &Run) {
+    let now = run.world.borrow().now();
+    thin_from(run, now);
+}
+
+fn thin_from(run: &Run, mut at: i64) {
     let mut world = run.world.borrow_mut();
-    let (mut at, end) = (world.now(), 1_000 * world.plan.end);
+    let end = 1_000 * world.plan.end;
     while at < end {
         world.faults.push((at, at + 30_000, Fault::Quiet, false));
         at += 50_000;
@@ -28,6 +37,23 @@ fn long_expiry(run: &Run) -> i64 {
         Terms::V1a(agreement) => agreement.long.expiry,
         Terms::V1b(_) => unreachable!("a v1a swap"),
     }
+}
+
+/// From now on, until so many minutes later, the node of `role` is on a branch that one
+/// of five pillars makes. Returns when that ends.
+fn is_alone(run: &Run, role: Role, minutes: i64) -> i64 {
+    let mut world = run.world.borrow_mut();
+    let now = world.now();
+    let until = now + minutes * MINUTE;
+    let fault = Fault::OwnBranch(role, 5);
+    world.faults.push((now, until, fault, false));
+    world.catch_up();
+    until
+}
+
+fn wait(run: &mut Run, until: i64) {
+    let world = Rc::clone(&run.world);
+    run.until(|_| world.borrow().now() > until);
 }
 
 /// Alice has his entry. He comes back six minutes later with a copy of his
@@ -189,4 +215,153 @@ fn a_reclaim_on_a_branch_of_its_own_goes_out_again() {
         counts.into_iter().sum()
     });
     assert_eq!(left, 0);
+}
+
+/// The peer makes its entry on the branch of the victim's node alone, and the chain has
+/// another block of its account in that place. The victim sees the entry as deep as
+/// agreed, and holds its own side back while the node is there. Once the node is back,
+/// there is no entry, and nothing may be given for it.
+#[test]
+fn nothing_is_given_for_an_entry_that_only_a_slow_branch_had() {
+    for (victim, v1b) in [
+        (Role::Bob, false),
+        (Role::Alice, false),
+        (Role::Alice, true),
+    ] {
+        let context = format!("{victim:?} {v1b}");
+        let mut run = match v1b {
+            true => v1b::quiet_with(1, 2),
+            false => v1a::quiet_until(2, 2_000, 3_000),
+        };
+        let (moment, leg, gives) = match (victim, v1b) {
+            (Role::Bob, _) => ("sent Accept", LegId::Long, "CreateShort"),
+            (_, false) => ("sent LongFunded", LegId::Short, "UnlockShort"),
+            (_, true) => ("sent BtcFunded", LegId::Short, "UnlockShort"),
+        };
+        assert!(run.until(|run| run.noted(victim, moment)), "{context}");
+        let peer = victim.peer();
+        run.processes[peer as usize].runtime = None;
+        run.processes[peer as usize].next = i64::MAX;
+        let back = is_alone(&run, victim, 15);
+        wait(&mut run, back - 9 * MINUTE);
+
+        let (terms, folder) = {
+            let mut world = run.world.borrow_mut();
+            (world.plan.terms.clone(), world.party(peer).folder.clone())
+        };
+        let keys = Keystore::open(&folder).unwrap();
+        let account = keys.account().address();
+        let call = create_call(&terms, leg).unwrap();
+        let entry_id = sends_to(&run, [peer, victim], PTLC_CONTRACT, call);
+        let nothing = (amount_from_u128(0), ZNN, vec![1; 8]);
+        let other = sends_to(&run, [peer; 2], account, nothing);
+        let body = match &terms {
+            Terms::V1a(agreement) => {
+                let secret = keys.lock_secret();
+                let signed = pre_sign(agreement, leg, &entry_id, secret, &terms.digest());
+                let pre_signature = signed.unwrap();
+                match victim {
+                    Role::Bob => Body::LongFunded {
+                        entry_id,
+                        pre_signature,
+                    },
+                    Role::Alice => Body::ShortFunded {
+                        entry_id,
+                        pre_signature,
+                    },
+                }
+            }
+            Terms::V1b(_) => Body::NomFunded { entry_id },
+        };
+        let envelope = Envelope::seal(keys.identity(), &terms, peer, 1, body).unwrap();
+        {
+            let mut world = run.world.borrow_mut();
+            world.posted += 1;
+            let place = (world.now() + 1_000, world.posted);
+            world.mail.insert(place, (victim, envelope));
+        }
+        let (held, gives) = (format!("holding {gives}"), format!("prepared {gives}"));
+        wait(&mut run, back - 5_000);
+        assert!(run.noted(victim, &held), "{context}");
+        wait(&mut run, back + 5 * MINUTE);
+        {
+            let world = run.world.borrow();
+            let chain = world.nom.longest().ledger.chain(&account).to_vec();
+            assert!(chain.iter().any(|block| block.hash == other), "{context}");
+            assert!(chain.iter().all(|block| block.hash != entry_id));
+        }
+        run.go();
+        assert!(!run.noted(victim, &gives), "{context}");
+        let legs = run.legs(victim);
+        assert_eq!((legs.unlocked, legs.open), (0, 0), "{context}");
+    }
+}
+
+/// A party's own Create was only ever in a branch of its own node's, which lasted until
+/// after the expiry. With two confirmations it counted before the pace showed the
+/// branch, and with eight only because it had expired. The chain has nothing of it, so
+/// there is nothing to take back, and nothing to wait for.
+#[test]
+fn a_create_of_a_branch_alone_leaves_no_party_waiting() {
+    for (role, v1b, after) in [
+        (Role::Alice, false, (Role::Bob, "sent Accept")),
+        (Role::Bob, false, (Role::Alice, "sent LongFunded")),
+        (Role::Bob, true, (Role::Alice, "sent BtcFunded")),
+    ] {
+        for confirmations in [2, 8] {
+            let context = format!("{role:?} {v1b} {confirmations}");
+            let mut run = match v1b {
+                true => v1b::quiet_with(1, confirmations),
+                false => v1a::quiet(confirmations, 2_000),
+            };
+            assert!(run.until(|run| run.noted(after.0, after.1)), "{context}");
+            let expiry = match (&run.world.borrow().plan.terms, role) {
+                (Terms::V1a(agreement), Role::Alice) => agreement.long.expiry,
+                (Terms::V1a(agreement), Role::Bob) => agreement.short.expiry,
+                (Terms::V1b(agreement), _) => agreement.nom.expiry,
+            };
+            let left = 1_000 * expiry - run.world.borrow().now();
+            is_alone(&run, role, left / MINUTE + 5);
+            run.go();
+            let confirmed = ["CreateLong confirmed", "CreateShort confirmed"];
+            assert!(run.noted(role, confirmed[role as usize]), "{context}");
+            let legs = run.legs(role);
+            assert_eq!(legs.unlocked + legs.reclaimed + legs.open, 0, "{context}");
+            let (long, short) = ended(&run, role);
+            let end = [long, short][role as usize];
+            assert_eq!(end, LegEnd::NotFunded, "{context}");
+        }
+    }
+}
+
+/// Bob comes back with an older copy while the chain stands still. He sees his entry, and
+/// may not tell Alice of it: she has it already, and he does not know that. She takes it
+/// right before it expires. Then most pillars stay down, so that no end of an entry is
+/// certain in time. He has to read `t` all the same.
+#[test]
+fn bob_reads_an_unlock_from_right_before_the_expiry() {
+    for (confirmations, goes_on, left) in [(6, 30, 25), (6, 60, 50), (2, 20, 15)] {
+        let context = format!("{confirmations} {goes_on} {left}");
+        let mut run = v1a::quiet_until(confirmations, 2_000, 1_200);
+        run.world.borrow_mut().plan.stranger = Some(left);
+        assert!(run.until(|run| run.noted(Role::Bob, "prepared CreateShort")));
+        let older = copy(&run, Role::Bob);
+        assert!(run.until(|run| run.noted(Role::Bob, "sent ShortFunded")));
+        bob_is_away(&mut run);
+        let world = Rc::clone(&run.world);
+        assert!(run.until(|_| world.borrow().witness.is_some()));
+        let goes_on = 1_000 * (world.borrow().first_expiry() - goes_on);
+        {
+            let mut world = world.borrow_mut();
+            let stands = (goes_on - 345_000, goes_on, Fault::Quiet, false);
+            world.faults.push(stands);
+        }
+        thin_from(&run, goes_on + 10_000);
+        go_on_from(&mut run, Role::Bob, &older);
+        run.processes[1].next = goes_on - 12_000;
+        run.go();
+        assert!(run.noted(Role::Bob, "holding the message"), "{context}");
+        let legs = [Role::Alice, Role::Bob].map(|role| run.legs(role));
+        assert_eq!(legs.map(|legs| legs.unlocked), [1, 1], "{context}");
+    }
 }

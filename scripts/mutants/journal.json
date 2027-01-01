@@ -95,6 +95,12 @@
    "file": "src/session/journal.rs",
    "old": " || file.len() != length as u64",
    "new": ""
+  },
+  {
+   "id": "J16 a payout awaited from a Create that the chain never took",
+   "file": "src/session/journal.rs",
+   "old": "                    send.confirmed &= send.intent != create;\n",
+   "new": "                    let _ = (create, send);\n"
   }
  ]
 }

@@ -564,14 +564,6 @@ fn an_unlock_that_is_too_late_for_good_ends_the_wait() {
             late.apply(&lapsed(leg, from - 1), from),
             Err(Fault::Conflict)
         );
-        let other = match leg {
-            LegId::Long => LegId::Short,
-            LegId::Short => LegId::Long,
-        };
-        assert_eq!(
-            late.apply(&lapsed(other, from), from),
-            Err(Fault::Unexpected)
-        );
         assert_eq!(late.apply(&lapsed(leg, from), from), Ok(true));
         // A second one changes nothing, and nothing is asked of the entry.
         assert_eq!(late.apply(&lapsed(leg, from + 10), from), Ok(false));
@@ -596,6 +588,50 @@ fn an_unlock_that_is_too_late_for_good_ends_the_wait() {
         paid.apply(&confirmed(intent, agreement().leg(leg).expiry - 1), T0)
             .unwrap();
         assert!(!asks(&tick(&paid, from)), "{role:?}");
+    }
+}
+
+/// A branch that the node has given up had the Create, and the chain never took it.
+/// Once that is certain, there is no entry to wait for, and nothing to take back.
+#[test]
+fn a_create_that_the_chain_never_took_leaves_nothing_to_do() {
+    for (role, steps, leg) in [(Role::Alice, 6, LegId::Long), (Role::Bob, 7, LegId::Short)] {
+        let from = agreement().reclaim_from(leg);
+        let lapsed = |momentum_timestamp| Event::Lapsed {
+            leg,
+            momentum_timestamp,
+        };
+        let live = tick(&advanced(role, steps), from);
+        let end = |session: &Session| match leg {
+            LegId::Long => session.summary().long,
+            LegId::Short => session.summary().short,
+        };
+        assert_eq!(end(&live), LegEnd::Open);
+        let early = live.clone().apply(&lapsed(from - 1), from);
+        assert_eq!(early, Err(Fault::Conflict));
+
+        let mut over = live.clone();
+        assert_eq!(over.apply(&lapsed(from), from), Ok(true));
+        assert_eq!(over.apply(&lapsed(from), from), Ok(false));
+        assert_eq!(end(&over), LegEnd::NotFunded, "{role:?}");
+        let of_the_leg = |action: &Action| match action {
+            W(Watch::Entry { leg: of, .. } | Watch::Unlocks { leg: of, .. }) => *of == leg,
+            W(Watch::Confirmation { .. }) | P(_) => true,
+            _ => false,
+        };
+        assert!(!over.actions().iter().any(of_the_leg), "{role:?}");
+
+        // The same if the entry has not been seen. But a Create that is not confirmed
+        // goes out again, and an entry that is gone was there.
+        let mut unseen = advanced(role, steps - 2);
+        assert_eq!(unseen.apply(&lapsed(from), from), Ok(true));
+        assert_eq!(end(&unseen), LegEnd::NotFunded);
+        let mut taken = live;
+        taken.apply(&gone(leg), from).unwrap();
+        for mut other in [advanced(role, steps - 3), taken] {
+            let given = other.apply(&lapsed(from), from);
+            assert_eq!(given, Err(Fault::Unrequested));
+        }
     }
 }
 
