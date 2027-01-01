@@ -36,7 +36,7 @@ git clone --branch main https://github.com/zenon-network/go-zenon $HOME/go-zenon
 GO_ZENON=$HOME/go-zenon GO_ZENON_V1=$HOME/go-zenon-v1 scripts/devnet-image-v1.sh
 ```
 
-From then on, all that this page describes runs on the new node, until `FAST=1 test/devnet/build-image.sh` in `$HOME/go-zenon` builds the image of the original one again. CI runs it at [`4afd420`](https://github.com/zenon-network/go-zenon/tree/4afd4209ddbaa46c6305c7c531cc5d06de05cd3e), which is v1.0.0-rc1. What it does in another way than the original node is in [`SAFETY.md`](SAFETY.md#known-limitations), under "Two kinds of NoM nodes".
+From then on, all that this page describes runs on the new node, until `FAST=1 test/devnet/build-image.sh` in `$HOME/go-zenon` builds the image of the original one again. CI runs it at [`b8b3abd`](https://github.com/zenon-network/go-zenon/tree/b8b3abdb9f724dbffa00768713166159c633076a), which is v1.0.0-rc2. What it does in another way than the original node is in [`SAFETY.md`](SAFETY.md#known-limitations), under "Two kinds of NoM nodes".
 
 Once, by hand, three nodes of the new kind and two of the original one made up one devnet, two of its three pillars new. Three swaps settled there with one party on each kind, one of them for bitcoin. Then both kinds were asked everything that the engine asks of a node, 267 questions, about each momentum, block, account and entry of that chain. Every answer was the same. Only for five requests that the engine does not make, such as a height of zero, did the text of the error differ.
 
