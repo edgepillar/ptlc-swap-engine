@@ -282,12 +282,6 @@
    "new": "        *current = *earlier;\n"
   },
   {
-   "id": "A18 a replaced Create taken back once an entry was seen",
-   "file": "src/session/v1a.rs",
-   "old": "        if self.presence != Presence::Unseen {\n            return Err(Fault::Conflict);\n        }\n        self.create.restore(hash)\n",
-   "new": "        self.create.restore(hash)\n"
-  },
-  {
    "id": "G13 a replaced block's bytes not kept",
    "file": "src/session/journal.rs",
    "old": "                        send.earlier.push((*old, bytes));\n",
@@ -448,6 +442,18 @@
    "file": "src/session/v1a.rs",
    "old": "        let counted = self.create.confirmed.is_some() || self.presence == Presence::Live;\n",
    "new": "        let counted = self.create.confirmed.is_some();\n"
+  },
+  {
+   "id": "F6 a Create taken back with the later one's entry",
+   "file": "src/session/v1a.rs",
+   "old": "        *self = Self {\n            create,\n            ..Self::default()\n        };\n",
+   "new": "        self.create = create;\n"
+  },
+  {
+   "id": "F7 a Create that counted cannot be taken back",
+   "file": "src/session/v1a.rs",
+   "old": "            confirmed: None,\n            lapsed: false,\n            ..self.create.clone()\n",
+   "new": "            ..self.create.clone()\n"
   }
  ]
 }

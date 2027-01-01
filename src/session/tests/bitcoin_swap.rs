@@ -959,8 +959,8 @@ fn a_replaced_nom_block_can_become_the_send_again() {
     assert_eq!(reclaiming.apply(&prepared, from), Ok(true));
     takes_replaced_blocks_back(&reclaiming, Intent::ReclaimShort, reclaim, from);
 
-    // Once his entry was seen, no other Create is the send. Bitcoin sends
-    // are never replaced.
+    // An earlier Create can also be the send once the entry of the later one was seen.
+    // Bitcoin sends are never replaced.
     let restored = |intent, hash| Event::Restored { intent, hash };
     let old = [0x70; 32];
     let mut seen = advanced(Role::Bob, 4);
@@ -982,8 +982,9 @@ fn a_replaced_nom_block_can_become_the_send_again() {
     }
     assert_eq!(
         seen.apply(&restored(Intent::CreateShort, old), T0),
-        Err(Fault::Conflict)
+        Ok(true)
     );
+    assert_eq!(seen.own_entry(), Some(old));
     for (role, intent) in [
         (Role::Alice, Intent::FundBitcoin),
         (Role::Bob, Intent::ClaimBitcoin),

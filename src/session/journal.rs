@@ -415,6 +415,14 @@ impl Effects {
                 }
             }
             Event::Restored { intent, hash } => {
+                // The later Create can have counted in a branch that is gone, and the
+                // party can have sent a Reclaim of its entry.
+                let reclaim = match intent {
+                    Intent::CreateLong => Some(Intent::ReclaimLong),
+                    Intent::CreateShort => Some(Intent::ReclaimShort),
+                    _ => None,
+                };
+                self.prepared.retain(|send| Some(send.intent) != reclaim);
                 for send in &mut self.prepared {
                     if send.intent == *intent
                         && let Some((earlier, bytes)) =
@@ -422,6 +430,7 @@ impl Effects {
                     {
                         std::mem::swap(&mut send.hash, earlier);
                         std::mem::swap(&mut send.signed, bytes);
+                        send.confirmed = false;
                     }
                 }
             }

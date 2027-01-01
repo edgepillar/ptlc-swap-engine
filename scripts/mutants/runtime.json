@@ -832,8 +832,8 @@
   {
    "id": "RG138 a Create that has expired waits for the pace too",
    "file": "src/runtime.rs",
-   "old": "        let waits = leg == own && now < entry_expiry(&self.terms, leg);\n",
-   "new": "        let waits = leg == own;\n"
+   "old": "        let waits = leg == own_leg(self.role()) && now < entry_expiry(&self.terms, leg);\n",
+   "new": "        let waits = leg == own_leg(self.role());\n"
   },
   {
    "id": "RG139 a momentum of a slow branch noted as final",
@@ -978,6 +978,18 @@
    "file": "src/runtime.rs",
    "old": "        let is_v1a = matches!(self.terms, Terms::V1a(_));\n",
    "new": "        let is_v1a = true;\n"
+  },
+  {
+   "id": "RG162 a replaced Create that the chain has not looked for",
+   "file": "src/runtime.rs",
+   "old": "        match self.take_a_create_back(now) {\n",
+   "new": "        match Ok::<_, RuntimeError>(false) {\n"
+  },
+  {
+   "id": "RG163 a replaced Create taken back from a slow branch",
+   "file": "src/runtime.rs",
+   "old": "        if taken.is_none_or(|taken| taken.momentum_height > height) {\n",
+   "new": "        if taken.is_none_or(|taken| taken.momentum_height > height + 100) {\n"
   }
  ]
 }

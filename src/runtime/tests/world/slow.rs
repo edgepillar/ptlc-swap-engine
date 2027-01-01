@@ -10,7 +10,11 @@ use super::{
     *,
 };
 use crate::{
-    nom::{PTLC_CONTRACT, ZNN, amount_from_u128},
+    nom::{
+        PTLC_CONTRACT, ZNN,
+        abi::{self, PointType},
+        amount_from_u128,
+    },
     runtime::create_call,
     session::{LegEnd, LegId, message::Body, v1a::pre_sign},
 };
@@ -364,4 +368,161 @@ fn bob_reads_an_unlock_from_right_before_the_expiry() {
         let legs = [Role::Alice, Role::Bob].map(|role| run.legs(role));
         assert_eq!(legs.map(|legs| legs.unlocked), [1, 1], "{context}");
     }
+}
+
+/// The party's node passes its Create on, stops, and starts again on a branch of its
+/// own without that block. The party signs another one there, and that one counts. The
+/// chain has the first.
+fn has_another_create_on_the_chain(run: &mut Run, role: Role, minutes: Option<i64>) -> i64 {
+    let create = ["prepared CreateLong", "prepared CreateShort"][role as usize];
+    assert!(run.until(|run| run.noted(role, create)));
+    let mut world = run.world.borrow_mut();
+    let expiry = match (&world.plan.terms, role) {
+        (Terms::V1a(agreement), Role::Alice) => agreement.long.expiry,
+        (Terms::V1a(agreement), Role::Bob) => agreement.short.expiry,
+        (Terms::V1b(agreement), _) => agreement.nom.expiry,
+    };
+    let now = world.now() + 300;
+    let after_the_expiry = 1_000 * expiry + 5 * MINUTE;
+    let until = minutes.map_or(after_the_expiry, |minutes| now + minutes * MINUTE);
+    world.faults.extend([
+        (now, until, Fault::NodeCutOff(role), false),
+        (now, now + 4_000, Fault::NodeStops(role), false),
+        (now + 4_500, until, Fault::OwnBranch(role, 5), false),
+    ]);
+    until
+}
+
+/// The party takes back what the chain has, also if it has sent a Reclaim of the other
+/// entry by then.
+#[test]
+fn a_replaced_create_that_the_chain_has_is_taken_back() {
+    for (role, v1b) in [(Role::Alice, false), (Role::Bob, false), (Role::Bob, true)] {
+        for (confirmations, minutes) in [(2, Some(12)), (2, None), (8, None)] {
+            let context = format!("{role:?} {v1b} {confirmations} {minutes:?}");
+            let mut run = match v1b {
+                true => v1b::quiet_with(1, confirmations),
+                false => v1a::quiet(confirmations, 2_000),
+            };
+            has_another_create_on_the_chain(&mut run, role, minutes);
+            run.go();
+            let create = ["CreateLong", "CreateShort"][role as usize];
+            assert!(run.noted(role, &format!("{create} confirmed")), "{context}");
+            let again = format!("the node holds the replaced {create}");
+            assert!(run.noted(role, &again), "{context}");
+            let legs = run.legs(role);
+            assert_eq!((legs.reclaimed, legs.open), (1, 0), "{context}");
+            let (long, short) = ended(&run, role);
+            assert_eq!([long, short][role as usize], LegEnd::Reclaimed, "{context}");
+        }
+    }
+}
+
+/// Alice unlocks the entry of his that the chain has. It needs no word of Bob's in v1b.
+fn alice_takes_what_the_chain_has(run: &Run) {
+    let (entry, folder) = {
+        let mut world = run.world.borrow_mut();
+        let entries = &world.nom.longest().ledger.contract.entries;
+        let entry = *entries.keys().next().unwrap();
+        (entry, world.party(Role::Alice).folder.clone())
+    };
+    let scalar = Keystore::open(&folder).unwrap().adaptor_scalar().unwrap();
+    let call = abi::unlock(&entry, PointType::Secp256k1Point, &*scalar).unwrap();
+    let call = (amount_from_u128(0), ZNN, call);
+    sends_to(run, [Role::Alice; 2], PTLC_CONTRACT, call);
+}
+
+fn is_away(run: &mut Run, role: Role) {
+    run.processes[role as usize].runtime = None;
+    run.processes[role as usize].next = i64::MAX;
+}
+
+/// Alice unlocks that entry. Bob reads `t` and has the bitcoin.
+#[test]
+fn bob_answers_an_unlock_of_a_create_that_he_had_replaced() {
+    let mut run = v1b::quiet_with(1, 2);
+    let back = has_another_create_on_the_chain(&mut run, Role::Bob, Some(12));
+    is_away(&mut run, Role::Alice);
+    wait(&mut run, back + MINUTE);
+    alice_takes_what_the_chain_has(&run);
+    run.go();
+    assert!(run.noted(Role::Bob, "prepared ClaimBitcoin"));
+    assert_eq!(ended(&run, Role::Bob), SETTLED);
+}
+
+/// His node is back only on its own branch, and too late for another Create before the
+/// expiry. The one that he signs after it is paid back there, which ends the leg. Then
+/// the node is back on the chain, which has the first.
+#[test]
+fn a_create_that_was_paid_back_on_a_branch_hides_none_on_the_chain() {
+    for (v1b, unlocks) in [(false, false), (true, false), (true, true)] {
+        let context = format!("{v1b} {unlocks}");
+        let mut run = match v1b {
+            true => v1b::quiet_with(1, 6),
+            false => v1a::quiet(6, 2_000),
+        };
+        assert!(run.until(|run| run.noted(Role::Bob, "prepared CreateShort")));
+        is_away(&mut run, Role::Alice);
+        let sent = {
+            let mut world = run.world.borrow_mut();
+            let now = world.now() + 300;
+            let until = 1_000 * world.first_expiry() + 15 * MINUTE;
+            let back = now + 5 * MINUTE;
+            world.faults.extend([
+                (now, until, Fault::NodeCutOff(Role::Bob), false),
+                (now, back, Fault::NodeStops(Role::Bob), false),
+                (back + 500, until, Fault::OwnBranch(Role::Bob, 5), false),
+            ]);
+            now
+        };
+        if unlocks {
+            wait(&mut run, sent + 3 * MINUTE);
+            alice_takes_what_the_chain_has(&run);
+        }
+        run.go();
+        let legs = run.legs(Role::Bob);
+        let expected = (usize::from(unlocks), usize::from(!unlocks), 0);
+        let given = (legs.unlocked, legs.reclaimed, legs.open);
+        assert_eq!(given, expected, "{context}");
+        let (_, short) = ended(&run, Role::Bob);
+        assert_eq!(short == LegEnd::Redeemed, unlocks, "{context}");
+        assert_eq!(run.noted(Role::Bob, "prepared ClaimBitcoin"), unlocks);
+    }
+}
+
+/// His first Create is on a branch of his own node's. He follows the advice and goes on
+/// with another node, where he makes the entry that Alice takes. Then he starts `run`
+/// with the first node again. That one has the first Create, as deep as agreed, and not
+/// the other, but its branch is not the chain. He looks for the Unlock of the entry that
+/// Alice has, with the good node.
+#[test]
+fn a_create_on_a_slow_branch_is_not_taken_back() {
+    let mut run = v1b::quiet_with(1, 6);
+    assert!(run.until(|run| run.noted(Role::Bob, "prepared CreateShort")));
+    let (own, good) = {
+        let mut world = run.world.borrow_mut();
+        let Party { node, account, .. } = *world.party(Role::Bob);
+        let nodes = world.plan.pillars + PARTIES.len() + 1;
+        for other in (0..nodes).filter(|other| *other != node) {
+            world.nom.disconnect(node, other);
+        }
+        world.nom.forget_elsewhere(node, &account, 0);
+        world.nom.alone = Some((node, 5));
+        (node, world.more_at)
+    };
+    let goes_to = |run: &mut Run, node| {
+        let mut world = run.world.borrow_mut();
+        world.party(Role::Bob).node = node;
+        let process = &mut run.processes[Role::Bob as usize];
+        (process.runtime, process.next) = (None, world.now() + 1_000);
+    };
+    assert!(run.until(|run| run.noted(Role::Bob, "the NoM node may not follow the chain")));
+    goes_to(&mut run, good);
+    assert!(run.until(|run| run.noted(Role::Bob, "sent NomFunded")));
+    run.world.borrow_mut().plan.further[Role::Bob as usize] = true;
+    goes_to(&mut run, own);
+    run.go();
+    assert!(!run.noted(Role::Bob, "the node holds the replaced CreateShort"));
+    assert!(run.noted(Role::Bob, "prepared ClaimBitcoin"));
+    assert!(!run.processes[Role::Bob as usize].lost);
 }
