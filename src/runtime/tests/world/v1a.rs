@@ -130,10 +130,12 @@ pub(super) fn trouble(rng: &mut Rng, confirmations: i64) -> Trouble {
 }
 
 /// In one run of four, Alice's node has no pillar for a peer for long, or no
-/// peer at all, from some time before Bob's entry expires on. Often that begins
-/// while she is away, so that she finds it so when she is back.
+/// peer at all, from some time before Bob's entry expires on. Or it goes on with a
+/// branch of its own then. Often that begins while she is away, so that she finds
+/// it so when she is back.
 pub(super) fn lonely(
     rng: &mut Rng,
+    confirmations: i64,
     expiry: i64,
     end: i64,
     away: Option<(When, i64)>,
@@ -145,9 +147,12 @@ pub(super) fn lonely(
     let until = from + rng.range(60, 2 * (expiry - START));
     // Then she still has time to finish.
     let until = until.min(end - 1_800);
-    let fault = match rng.one_in(3) {
-        true => Fault::NodeCutOff(Role::Alice),
-        false => Fault::NoPillar(Role::Alice),
+    // The pace shows such a branch before it has the agreed confirmations.
+    let every = rng.range(24 / confirmations + 2, 40);
+    let fault = match rng.range(0, 5) {
+        0 => Fault::NodeCutOff(Role::Alice),
+        1 => Fault::OwnBranch(Role::Alice, every),
+        _ => Fault::NoPillar(Role::Alice),
     };
     rng.one_in(4)
         .then_some((1_000 * from, 1_000 * until, fault))
@@ -207,7 +212,7 @@ pub(super) fn plan_for(rng: &mut Rng, terms: &Terms, asked: &Terms) -> Plan {
         (1_000 * from, 1_000 * (expiry + SKEW))
     };
     let pillars = rng.range(2, 4) as usize;
-    let lonely = lonely(rng, short, end, away[0]);
+    let lonely = lonely(rng, confirmations, short, end, away[0]);
     Plan {
         terms: terms.clone(),
         depth: asked.confirmations(),
@@ -534,8 +539,8 @@ pub(super) fn quiet_until(confirmations: u64, alice_s: u64, later: i64) -> Run {
 
 /// A reorganization can drop the receive of a payout as it can drop any block,
 /// and nobody receives it again once the process has ended. So that stays
-/// until the receive has the agreed confirmations, also one that has started
-/// since and finds the receive in a momentum.
+/// until the receive has the agreed confirmations, and six at least, also one that
+/// has started since and finds the receive in a momentum.
 #[test]
 fn a_process_stays_until_its_payout_is_deep() {
     for (confirmations, restarts) in [(2, false), (7, false), (7, true)] {
@@ -565,7 +570,7 @@ fn a_process_stays_until_its_payout_is_deep() {
                 .borrow()
                 .nom
                 .confirmed_at(&accounts[role as usize]);
-            let deep = received + 10 * (confirmations as i64 - 1);
+            let deep = received + 10 * (confirmations.max(6) as i64 - 1);
             let done = run.processes[role as usize].finished_at / 1_000;
             assert!((deep..deep + 12).contains(&done), "{role:?}: {deep} {done}");
         }

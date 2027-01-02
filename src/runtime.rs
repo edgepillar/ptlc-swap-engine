@@ -53,6 +53,7 @@ mod time;
 mod trial;
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     fmt,
     num::NonZeroUsize,
@@ -75,15 +76,15 @@ use crate::{
         block::{
             BlockError, CONTRACT_RECEIVE, Position, SignedBlock, Template, USER_RECEIVE, USER_SEND,
         },
-        client::{NomClient, NomError, ObservedBlock, PlasmaQuote},
+        client::{Confirmation, MomentumHead, NomClient, NomError, ObservedBlock, PlasmaQuote},
         plasma::{self, Payment},
         pow,
     },
     peer::envelope::{Envelope, EnvelopeError},
     rpc::{as_amount, as_bech32, decode64},
     session::{
-        Action, Draft, EntryView, Event, Fault, Intent, LegId, OutputSpend, Publish, Role, Session,
-        Summary, Watch, Witness,
+        Action, Draft, EntryView, Event, Fault, Intent, LegEnd, LegId, OutputSpend, Publish, Role,
+        Session, Summary, Watch, Witness,
         agreement::Terms,
         journal::{JournalError, PreparedSend, SessionJournal},
         lock::lock,
@@ -94,8 +95,8 @@ use crate::{
 };
 use keystore::{BitcoinOutput, Keystore};
 use mailbox::Transport;
-use nodes::Nodes;
 pub(crate) use nodes::check_nodes;
+use nodes::{Head, Nodes};
 use outbid::Hurry;
 use removal::ContractChain as _;
 
@@ -288,8 +289,9 @@ pub enum RuntimeError {
     /// The Bitcoin node is still downloading the chain, and this party has
     /// not journaled a send yet.
     BitcoinSyncing,
-    /// The NoM node's newest momentum is older than the agreement's timing
-    /// allows ([`Terms::momentum_lag`]).
+    /// The NoM node may not follow the chain ([`nodes::Lag`]): its newest
+    /// momentum is older than the agreement's timing allows
+    /// ([`Terms::momentum_lag`]), or its last ones came too slowly.
     NomBehind,
     /// This node has not answered the checks against the agreement yet, so
     /// nothing is read from it or sent to it.
@@ -342,8 +344,9 @@ impl fmt::Display for RuntimeError {
                 out.write_str("the Bitcoin node is still downloading the chain")
             }
             Self::NomBehind => out.write_str(
-                "the NoM node's newest momentum is too old: the node is behind or has no peers, \
-                 the chain stands still, or the local clock is wrong",
+                "the NoM node's newest momentum is too old, or its last ones came too slowly: the \
+                 node is behind, has no peers or is on a branch that few pillars make, the chain \
+                 stands still, or the local clock is wrong",
             ),
             Self::Unchecked => out.write_str("the node has not passed its checks yet"),
             Self::OlderCopy(send) => write!(
@@ -498,6 +501,14 @@ fn entry_expiry(terms: &Terms, leg: LegId) -> i64 {
     }
 }
 
+/// From when on the funder of `leg` takes its NoM entry back, and nobody unlocks it.
+fn reclaim_from(terms: &Terms, leg: LegId) -> i64 {
+    match terms {
+        Terms::V1a(agreement) => agreement.reclaim_from(leg),
+        Terms::V1b(agreement) => agreement.reclaim_from(),
+    }
+}
+
 /// The watches among `actions` on the confirmation of our own Unlock or
 /// Reclaim of `leg`'s entry.
 pub(crate) fn own_confirmations(actions: &[Action], leg: LegId) -> Vec<Action> {
@@ -644,6 +655,16 @@ pub struct Runtime<T: Transport> {
     /// the round is timed from it, so that the session judges its deadline
     /// by the time the block was ready, not by when the round began.
     round_started: Instant,
+    /// The newest momentum of the NoM node and what it says of its chain, as this
+    /// round has read it once. Confirmations count up to there.
+    newest: Cell<Option<Head>>,
+    /// Up to this height, what the round has found stays where it is.
+    final_to: Cell<u64>,
+    /// When the party last read of that.
+    told_of_slow: Option<Instant>,
+    /// Tests of something else take the agreed confirmations for final.
+    #[cfg(test)]
+    assumes_final: bool,
     /// How long proof-of-work searches may still take in this round, and
     /// how long a round may search in all: [`WORK_BUDGET`] outside tests.
     work_left: Duration,
@@ -855,6 +876,11 @@ impl<T: Transport> Runtime<T> {
             contract_scan: None,
             scanned: HashMap::new(),
             round_started: clock(),
+            newest: Cell::new(None),
+            final_to: Cell::new(0),
+            told_of_slow: None,
+            #[cfg(test)]
+            assumes_final: true,
             work_left: WORK_BUDGET,
             work_budget: WORK_BUDGET,
             receiving: None,
@@ -991,6 +1017,8 @@ impl<T: Transport> Runtime<T> {
     /// Run one round at time `now`.
     pub fn round(&mut self, now: i64) -> Result<Progress, RuntimeError> {
         self.round_started = clock();
+        self.newest.set(None);
+        self.final_to.set(0);
         self.nodes.begin_round();
         self.work_left = self.work_budget;
         self.read_the_chain_s_time(now);
@@ -1059,6 +1087,7 @@ impl<T: Transport> Runtime<T> {
             sought => sought?,
         }
         self.spread(now);
+        self.note_a_slow_chain();
         match self.nodes.check(&self.terms) {
             Err(error) if error.is_transient() => match &trouble {
                 None | Some(RuntimeError::Unchecked) => trouble = Some(error),
@@ -1131,6 +1160,8 @@ impl<T: Transport> Runtime<T> {
                 Ok(received)
             }
             Action::Watch(Watch::Entry { leg, id }) => {
+                // Before the entry and the blocks.
+                let required = self.required(leg, now)?;
                 let entry = self.nodes.nom()?.ptlc_entry(&id)?;
                 // A noted Create must keep its momentum whether or not the
                 // entry is still in the pool: a deeper reorganization can
@@ -1147,15 +1178,25 @@ impl<T: Transport> Runtime<T> {
                     self.removals.present(&id);
                     let create = self.nodes.nom()?.account_block(&id)?;
                     self.note_momentum(&id, create.as_ref())?;
-                    if !deep_enough(create.as_ref(), self.terms.confirmations()) {
+                    if !deep_enough(create.as_ref(), required) {
                         return Ok(false);
                     }
                 } else {
-                    let deep = self.removals.deep_enough(
-                        self.nodes.nom()?,
-                        &id,
-                        self.terms.confirmations(),
-                    )?;
+                    // Bob waits for no more than for his Create: the peer may have
+                    // taken his entry, and he has to answer. Anything else ends a
+                    // leg.
+                    let answers = self.role() == Role::Bob
+                        && leg == LegId::Short
+                        && self.journal.prepared(Intent::ReclaimShort).is_none();
+                    let least = match answers {
+                        true => required,
+                        false => self.terms.confirmations(),
+                    };
+                    self.newest()?;
+                    if self.was_never_made(leg, &id, now)? {
+                        return Ok(true);
+                    }
+                    let deep = self.removals.deep_enough(self.nodes.nom()?, &id, least)?;
                     // The contract's frontier was read after `getById`. If a
                     // reorganization in between brought the entry back, the
                     // frontier noted for it is forgotten.
@@ -1163,8 +1204,10 @@ impl<T: Transport> Runtime<T> {
                         self.removals.present(&id);
                         return Ok(false);
                     }
-                    if !deep {
-                        return Ok(false);
+                    match deep {
+                        Some(_) if answers => {}
+                        Some(taken) if self.is_final(&taken)? => {}
+                        _ => return Ok(false),
                     }
                     if self.confirm_before_gone(leg, now)? {
                         return Ok(true);
@@ -1177,7 +1220,13 @@ impl<T: Transport> Runtime<T> {
                 self.record(Event::Entry { leg, id, entry }, now)
             }
             Action::Watch(Watch::Confirmation { intent, hash }) => {
-                let required = self.terms.confirmations();
+                // A Create is a step on the way. An Unlock or a Reclaim ends a leg.
+                let created = match intent {
+                    Intent::CreateLong => Some(self.required(LegId::Long, now)?),
+                    Intent::CreateShort => Some(self.required(LegId::Short, now)?),
+                    _ => None,
+                };
+                self.newest()?;
                 let block = self.nodes.nom()?.account_block(&hash)?;
                 // Note the momentum, so that the checks before a held send,
                 // and a recheck after the session, can tell whether the
@@ -1188,7 +1237,12 @@ impl<T: Transport> Runtime<T> {
                     self.note_wait(first, taken);
                 }
                 match block.and_then(|block| block.confirmation) {
-                    Some(confirmation) if confirmation.confirmations >= required => {
+                    Some(confirmation)
+                        if match created {
+                            Some(required) => confirmation.confirmations >= required,
+                            None => self.is_final(&confirmation)?,
+                        } =>
+                    {
                         self.notes.push(format!("{intent:?} confirmed"));
                         self.record(
                             Event::Confirmed {
@@ -1378,6 +1432,12 @@ impl<T: Transport> Runtime<T> {
         block: Option<&crate::nom::client::ObservedBlock>,
     ) -> Result<(), RuntimeError> {
         if self.watch.momentum(id).is_some() {
+            return Ok(());
+        }
+        // Of a branch that few pillars make, only the peer's entry is noted. It counts
+        // there too, and nothing may be given for it once it is gone with the branch.
+        let is_the_peers = self.session().peers_entry() == Some(*id);
+        if !is_the_peers && self.newest()?.slow.is_some() {
             return Ok(());
         }
         let required = self.terms.confirmations();
@@ -1810,7 +1870,19 @@ impl<T: Transport> Runtime<T> {
     /// funds, this waits until every node of the session answers and the NoM
     /// node follows its chain, and in v1b until his claim could go out. If
     /// that comes too late, he reclaims the entry.
+    ///
+    /// Once she has his entry, or can have it no more, nothing is left to wait for. In
+    /// v1a he needs what the message has to read `t`, and a process that starts from an
+    /// older copy of his directory has not made it yet. She may have taken the entry
+    /// right before it expired. By the chain's clock, since his own can be hours ahead.
+    /// In v1b he needs nothing of the message, and it is of no use to her then.
     fn may_invite_unlock(&mut self, now: i64) -> bool {
+        let over = reclaim_from(&self.terms, LegId::Short);
+        let is_v1a = matches!(self.terms, Terms::V1a(_));
+        let is_over = is_v1a && self.newest().is_ok_and(|head| head.time >= over);
+        if is_over || self.session().summary().short == LegEnd::Redeemed {
+            return true;
+        }
         let obstacle = self.nodes_answer(now).and_then(|()| self.spend_obstacle());
         let reason = match obstacle {
             Ok(None) => return true,
@@ -2221,7 +2293,7 @@ impl<T: Transport> Runtime<T> {
                 ));
                 return Ok(false);
             }
-            if let Some(reason) = self.keeps_t_back(publish, chain_time, now) {
+            if let Some(reason) = self.keeps_t_back(publish, &head, now)? {
                 self.notes.push(format!("holding {intent:?}: {reason}"));
                 return Ok(false);
             }
@@ -2811,9 +2883,8 @@ impl<T: Transport> Runtime<T> {
     /// Record that our Unlock of the peer's entry `id` is too late for good,
     /// if it is. Returns whether it is.
     ///
-    /// The newest momentum that has the agreement's confirmations must be
-    /// from `from`, past the expiry, or later. No reorganization takes it
-    /// away, nor any below it. Our Unlock is looked for only after that
+    /// The newest momentum that stays ([`Runtime::newest_sure`]) must be from
+    /// `from`, past the expiry, or later. Our Unlock is looked for only after that
     /// momentum was read. So if one up to there holds it, or a block that it
     /// replaced, the node shows that. Its confirmations may be fewer than
     /// agreed for a while, when the chain has just lost its newest momentums:
@@ -2828,16 +2899,12 @@ impl<T: Transport> Runtime<T> {
         now: i64,
     ) -> Result<bool, RuntimeError> {
         let node = self.nodes.nom()?;
-        // The newest momentum counts as one confirmation.
-        let above = self.terms.confirmations().saturating_sub(1);
-        let Some(final_height) = node.frontier_momentum()?.height.checked_sub(above) else {
+        let Some((final_height, momentum_timestamp)) = self.newest_sure()? else {
             return Ok(false);
         };
-        let time = node.momentum_time_at(final_height)?;
-        let time = time.and_then(|time| i64::try_from(time).ok());
-        let Some(momentum_timestamp) = time.filter(|time| *time >= from) else {
+        if momentum_timestamp < from {
             return Ok(false);
-        };
+        }
         let unlock = match leg {
             LegId::Long => Intent::UnlockLong,
             LegId::Short => Intent::UnlockShort,
@@ -2866,6 +2933,44 @@ impl<T: Transport> Runtime<T> {
         self.notes.push(format!(
             "no momentum took our Unlock of {} before it expired: too late for good",
             short(&id)
+        ));
+        Ok(changed)
+    }
+
+    /// Record that the chain never took our Create of entry `id`, if that is so and can
+    /// no longer change. Returns whether it is.
+    ///
+    /// The session has the Create confirmed, or the entry live, from a branch that the
+    /// node has given up, so the Create does not go out again. Nothing of ours is in the contract then, and no
+    /// Reclaim would ever find anything. This goes by the same momentum as
+    /// [`Runtime::judge_lapse`], and looks for the Create only after that was read.
+    fn was_never_made(&mut self, leg: LegId, id: &Hash, now: i64) -> Result<bool, RuntimeError> {
+        let create = Publish::Create { leg }.intent();
+        let goes_out = |action: &Action| matches!(action, Action::Publish(publish) if publish.intent() == create);
+        let mut sends = self.journal.prepared_sends().iter();
+        let Some(send) = sends.find(|send| send.intent == create) else {
+            return Ok(false);
+        };
+        if self.session().actions().iter().any(goes_out) {
+            return Ok(false);
+        }
+        let from = reclaim_from(&self.terms, leg);
+        let sure = self.newest_sure()?.filter(|(_, time)| *time >= from);
+        let Some((_, momentum_timestamp)) = sure else {
+            return Ok(false);
+        };
+        if self.held(send)?.is_some() {
+            return Ok(false);
+        }
+        let lapsed = Event::Lapsed {
+            leg,
+            momentum_timestamp,
+        };
+        let changed = self.record(lapsed, now)?;
+        self.notes.push(format!(
+            "our {create:?} {} was only in a branch that the node has given up: nothing of it is \
+             in the contract",
+            short(id)
         ));
         Ok(changed)
     }
@@ -2909,7 +3014,7 @@ impl<T: Transport> Runtime<T> {
         let head = self.nodes.nom()?.frontier_momentum()?;
         let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
         if self.chain_lets(publish, chain_time) {
-            return Ok(self.keeps_t_back(publish, chain_time, now));
+            return self.keeps_t_back(publish, &head, now);
         }
         Ok(Some(
             "the chain passed its deadline while the block was being built".to_owned(),
@@ -2917,25 +3022,123 @@ impl<T: Transport> Runtime<T> {
     }
 
     /// Why Alice's Unlock waits, if it does, with a node whose newest
-    /// momentum is from `chain_time`. It reveals `t`, and has to be
+    /// momentum is `head`. It reveals `t`, and has to be
     /// confirmed before the expiry. So her deadline must not have passed by
     /// either clock: the session goes by the one that is behind
     /// ([`Runtime::session_time`]). Once `t` is out, nothing is left to keep
     /// back. A slow round counts: the momentum has aged in it.
-    fn keeps_t_back(&self, publish: Publish, chain_time: i64, now: i64) -> Option<String> {
+    fn keeps_t_back(
+        &self,
+        publish: Publish,
+        head: &MomentumHead,
+        now: i64,
+    ) -> Result<Option<String>, RuntimeError> {
         if publish.intent() != Intent::UnlockShort || self.t_is_out() {
-            return None;
+            return Ok(None);
         }
         let at = later(now, self.round_started);
         if !self.chain_lets(publish, at) {
-            return Some("it reveals `t`, and the local clock is past its deadline".to_owned());
+            let why = "it reveals `t`, and the local clock is past its deadline";
+            return Ok(Some(why.to_owned()));
         }
-        (!nodes::follows(&self.terms, chain_time, at)).then(|| {
-            format!(
-                "it reveals `t`, and the NoM node may not follow the chain: its newest momentum is {} s old",
-                at.saturating_sub(chain_time)
-            )
+        let lag = nodes::lag(Some(&self.terms), self.nodes.nom()?, head, at)?;
+        Ok(lag
+            .map(|lag| format!("it reveals `t`, and the NoM node may not follow the chain: {lag}")))
+    }
+
+    /// What the newest momentum of the NoM node says of its chain. The first one
+    /// to ask in a round reads it, and that has to be before the blocks that it is
+    /// for.
+    fn newest(&self) -> Result<Head, RuntimeError> {
+        if let Some(head) = self.newest.get() {
+            return Ok(head);
+        }
+        let node = self.nodes.nom()?;
+        let head = Head::of(node, &node.frontier_momentum()?)?;
+        self.newest.set(Some(head));
+        Ok(head)
+    }
+
+    /// How many confirmations are enough for the Create of `leg`. For this party's own
+    /// none are on a branch that few pillars make: the node can give that up whole, and
+    /// then the party makes the entry anew. Once the entry has expired, Alice wants
+    /// hers back, and Bob may have to answer an Unlock of his. So then the agreed ones
+    /// are enough in any case, as they are for the peer's.
+    fn required(&self, leg: LegId, now: i64) -> Result<u64, RuntimeError> {
+        let own = match self.role() {
+            Role::Alice => LegId::Long,
+            Role::Bob => LegId::Short,
+        };
+        let waits = leg == own && now < entry_expiry(&self.terms, leg);
+        Ok(match waits && self.newest()?.slow.is_some() {
+            true => u64::MAX,
+            false => self.terms.confirmations(),
         })
+    }
+
+    /// Whether a block with this confirmation stays where it is ([`Head::settles`]).
+    /// What ends a leg has to: nobody does it again once it is journaled. What a party
+    /// has to answer in time does not wait for that.
+    ///
+    /// A momentum that stays keeps all below it. Without that, the pace could say of
+    /// an entry's end that it stays, and not of the Unlock below that brought it about,
+    /// if the chain stood still between the two.
+    fn is_final(&self, taken: &Confirmation) -> Result<bool, RuntimeError> {
+        let agreed = self.terms.confirmations();
+        if self.takes_agreed_for_final() {
+            return Ok(taken.confirmations >= agreed);
+        }
+        let (height, time) = (taken.momentum_height, taken.momentum_timestamp);
+        if height > self.final_to.get() {
+            if taken.confirmations < agreed || !self.newest()?.settles(height, time, agreed) {
+                return Ok(false);
+            }
+            self.final_to.set(height);
+        }
+        Ok(true)
+    }
+
+    /// The height and the time of a momentum that stays where it is, if one is known.
+    /// This is for what the chain does not have up to there. Any six momentums in a row
+    /// that keep the pace would do for [`Runtime::is_final`], and a branch of one pillar
+    /// has such six now and then. So this takes more of them.
+    fn newest_sure(&self) -> Result<Option<(u64, i64)>, RuntimeError> {
+        let (head, agreed) = (self.newest()?, self.terms.confirmations());
+        let above = match self.takes_agreed_for_final() {
+            true => agreed - 1,
+            false => agreed.max(nodes::SURE),
+        };
+        let Some(height) = head.height.checked_sub(above) else {
+            return Ok(None);
+        };
+        let time = self.nodes.nom()?.momentum_time_at(height)?;
+        let time = time.and_then(|time| i64::try_from(time).ok());
+        let stays = |time: &i64| self.takes_agreed_for_final() || head.is_in_pace(above, *time);
+        Ok(time.filter(stays).map(|time| (height, time)))
+    }
+
+    /// Only in tests of something else.
+    fn takes_agreed_for_final(&self) -> bool {
+        #[cfg(test)]
+        return self.assumes_final;
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Tell the party that it needs another node, every ten minutes at most.
+    fn note_a_slow_chain(&mut self) {
+        let Some(lag) = self.newest.get().and_then(|head| head.slow) else {
+            return;
+        };
+        if self.told_of_slow.is_some_and(|at| since(at) < SLOW_AGAIN) {
+            return;
+        }
+        self.told_of_slow = Some(clock());
+        self.notes.push(format!(
+            "the NoM node may not follow the chain: {lag}. What it confirms is not final, and what \
+             it is sent may not get into the chain. If this goes on, stop `run`, and start it with \
+             the --rpc of another node"
+        ));
     }
 
     /// [`Nodes::answer`], at the time this round has reached.
@@ -3293,42 +3496,48 @@ impl<T: Transport> Runtime<T> {
                     owed = true;
                     continue;
                 };
+                self.newest()?;
                 let payout = self.nodes.nom()?.account_block(&hash)?;
-                let payout = payout.and_then(|payout| json(&payout));
-                let received = payout.map(|mut payout| payout["pairedAccountBlock"].take());
-                let Some(received) = received.filter(|received| !received.is_null()) else {
+                let Some(received) = payout.and_then(|payout| payout.paired()) else {
                     return Ok((true, Some(hash)));
                 };
                 // A reorganization can still drop a shallow receive, and
                 // nobody receives the payout again once the process is gone.
-                let depth = received["confirmationDetail"]["numConfirmations"].as_u64();
-                owed |= depth.is_none_or(|depth| depth < self.terms.confirmations());
+                owed |= match received.confirmation {
+                    Some(taken) => !self.is_final(&taken)?,
+                    None => true,
+                };
             }
         }
         Ok((owed, None))
     }
 
-    /// The topmost receive of this account that pays what a leg pays and does
-    /// not have the agreement's confirmations yet, if there is one. Momentums
-    /// confirm an account's blocks in height order, so the search ends at the
-    /// first block from the top that has them.
+    /// The topmost receive of this account that pays what a leg pays and is not
+    /// final yet, if there is one. Momentums confirm an account's blocks in height
+    /// order, so the search ends at the first block from the top that is.
     fn unsettled_receive(&self) -> Result<Option<ObservedBlock>, RuntimeError> {
         let address = self.keys.account().address();
         let Some(frontier) = self.nodes.nom()?.frontier_account_block(&address)? else {
             return Ok(None);
         };
-        let (required, proceeds) = (self.terms.confirmations(), self.proceeds());
+        self.newest()?;
+        let proceeds = self.proceeds();
         let mut above = frontier.height + 1;
         while above > 1 {
             let start = above.saturating_sub(POOL_DEPTH as u64).max(1);
             let node = self.nodes.nom()?;
             let blocks = node.account_blocks_by_height(&address, start, above - start)?;
             for block in blocks.into_iter().rev() {
-                if deep_enough(Some(&block), required) {
+                let taken = block.confirmation;
+                if taken.map_or(Ok(false), |taken| self.is_final(&taken))? {
                     return Ok(None);
                 }
                 if receives_a_leg(&block, &proceeds) {
                     return Ok(Some(block));
+                }
+                // On a branch that few pillars make, nothing is final.
+                if deep_enough(Some(&block), LOOKS_DEEP) {
+                    return Ok(None);
                 }
             }
             above = start;
@@ -3622,6 +3831,12 @@ impl<T: Transport> Runtime<T> {
         Ok(true)
     }
 }
+
+/// The search for a receive that is not final ends at a block as deep as this.
+const LOOKS_DEEP: u64 = 100;
+
+/// How often a party reads that its node's chain is one that few pillars make.
+const SLOW_AGAIN: Duration = Duration::from_secs(600);
 
 /// How long `run` goes on at the end while its node cannot list what waits for
 /// the account, or show whether the contract has paid it.

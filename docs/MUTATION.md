@@ -30,9 +30,9 @@ The check does not say whether a test still notices each mutant. Only a new run 
 
 | List | Area | Mutants | Caught at first | Caught now | Left | Tests added in |
 | --- | --- | --- | --- | --- | --- | --- |
-| `session` | Funding, unlock and refund conditions of both session machines; when an Unlock is too late for good, until when Bob answers, and which one tells how an entry ended; the agreement's rules; an Unlock that Bob's node does not show | 69 | 59 | 69 | 0 | #127, #185, #186, #189, #193 |
+| `session` | Funding, unlock and refund conditions of both session machines; when an Unlock is too late for good, until when Bob answers, and which one tells how an entry ended; the agreement's rules; an Unlock that Bob's node does not show | 74 | 64 | 74 | 0 | #127, #185, #186, #189, #193, #243 |
 | `bitcoin` | Alice's funding transaction and proof, the claim template, the reviews of the engine's own claim and refund | 29 | 22 | 27 | 2 | #129 |
-| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped or no momentum took, the funding lookup, the sends that the contract's receives are shown with, one of two searches for an Unlock that fails | 131 | 104 | 130 | 1 | #130, #180, #185, #188, #193, #223 |
+| `runtime` | Chain-clock rules, confirmation depths, the reclaim verdict, key matching, node checks, a node that is down or behind, an Unlock the node dropped or no momentum took, the funding lookup, the sends that the contract's receives are shown with, one of two searches for an Unlock that fails | 162 | 135 | 161 | 1 | #130, #180, #185, #188, #193, #223, #243 |
 | `entries` | A NoM entry against the agreement; the Unlock that reveals `t` | 23 | 12 | 22 | 1 | #131 |
 | `limits` | Bob's limits; the peer envelope | 10 | 7 | 9 | 1 | #132 |
 | `files` | Secret files, the Bitcoin cookie, the mailbox | 16 | 9 | 14 | 2 | #133 |
@@ -44,7 +44,7 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `btcnode` | The Bitcoin node client: its answers, reading the cookie again, the verdict on a noted block, packages and wallet signatures | 27 | 7 | 26 | 1 | #140 |
 | `bump` | The fee bump: its steps, the child's fee within the cap and the dust limit, reading a child, the node's estimate, the watch on a node that may be catching up, and the child that goes out again | 26 | 21 | 26 | 0 | #141, #183 |
 | `wire` | The JSON spellings of agreements, messages and journal records: hex and decimal amounts | 6 | 4 | 5 | 1 | #142 |
-| `journal` | The session journal: its header and frames, its size limits, its privacy, and how it writes | 15 | 5 | 13 | 2 | #143 |
+| `journal` | The session journal: its header and frames, its size limits, its privacy, and how it writes | 16 | 6 | 14 | 2 | #143, #243 |
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 19 | 4 | 19 | 0 | #148, #226 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
@@ -57,7 +57,7 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `receive` | The receive of a payout: when it is signed again and what it pays then, until when the process stays for it or for a list of what waits, and what does not wait for it | 19 | 18 | 19 | 0 | #179, #181, #186, #188, #194 |
 | `trial` | Whether a block of Alice's got into the chain before she locks bitcoin and before she shows `t`, her trials, and what `run` says of a block that no momentum takes | 24 | 23 | 24 | 0 | #181, #200 |
 | `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, also with funds at stake, and one that is slow, does not answer, refuses or does not follow the chain; how what a node or a peer's card says is shown | 26 | 26 | 26 | 0 | #182, #192, #234 |
-| `world` | Whether random swaps of the simulated world, and nothing else, notice a broken engine | 12 | 3 | 12 | 0 | #184 |
+| `world` | Whether random swaps of the simulated world, and nothing else, notice a broken engine | 14 | 5 | 14 | 0 | #184, #243 |
 | `rogue` | Whether random swaps with a peer who cheats, and nothing else, notice an engine without one of its defences: a field of the peer's entry, its pre-signature, an Unlock that someone else sent, the depth of the bitcoin, how long Bob looks for `t`, the wait for a payout that someone else got, Bob's limits on the time to answer and on the confirmations in v1a, a refund that takes the place of a claim that waits, a climb that waits for blocks, or a reading of pre-signatures that no garbled one ends | 24 | 17 | 24 | 0 | #186, #187, #190, #192 |
 | `seek` | Bob's search for an Unlock that his own node does not show: when he asks the further nodes and goes back, what counts of what they say, what he reads and until when, and whether a party has lost | 22 | 22 | 22 | 0 | #193, #194, #200 |
 | `hang` | A node that takes every call and answers none: when one counts as such, for how long, and what it costs | 16 | 15 | 16 | 0 | #199 |
@@ -65,9 +65,9 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `time` | What time the session goes by when the party's clock is wrong, and a disk that is full | 25 | 21 | 25 | 0 | #221 |
 | `base` | What the other checks stand on: which files and directories count as private, the pinned certificate of a node, the addresses of a name, the scripts of the Bitcoin output, and both signatures of a claim | 41 | 33 | 41 | 0 | #222 |
 | `lock` | The lock of a v1a entry: what it is made of, which versions of an agreement begin and end a swap, and that an older copy knows its own | 13 | 13 | 13 | 0 | #225 |
-| | | 1262 | 1005 | 1249 | 13 | |
+| | | 1301 | 1044 | 1288 | 13 | |
 
-The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. One more is not on it: an engine that uses a node that is behind. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs, and asks for them itself.
+The list `world` asks something else than the others. Its engines wait for half the agreed confirmations, end too early, sign a dropped send again too late or never, lock funds twice, leave `confirm` out of a deadline, do without trials, stop looking for `t` too early, or overpay. Two more go by a node that is on a branch of its own: one takes it for the chain, and one lets it end a leg. One is not on the list: an engine that uses a node whose newest momentum is too old. The other rules cover for it there, and only the tests of that rule notice it. The list needs as many swaps as offline CI runs, and asks for them itself.
 
 The list `rogue` works the same way, with the swaps in which one party cheats. Two fields of an entry are not on it: a wrong creator cannot cheat anyone, and a wrong point type changes the length of the lock, which is compared too. Nor is a v1b Bob who asks for no time to answer. 8,000 random swaps gave him no loss: whatever the block times say, Alice's refund cannot be in one of the next six blocks after `L - 7200`, and his bumps get the claim into one of those. The tests of his limits notice him.
 

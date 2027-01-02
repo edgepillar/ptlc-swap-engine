@@ -1,7 +1,7 @@
 {
  "stages": [
   "--lib -- fake_node::outage fake_node::dropped fake_node::behind nodes_off contract_scan",
-  "--lib -- world::unseen",
+  "--lib -- world::unseen world::slow",
   "--lib -- runtime:: session::",
   "--lib"
  ],
@@ -130,8 +130,8 @@
   {
    "id": "RG21 own send confirmed one short",
    "file": "src/runtime.rs",
-   "old": "                    Some(confirmation) if confirmation.confirmations >= required => {\n",
-   "new": "                    Some(confirmation) if confirmation.confirmations + 1 >= required => {\n"
+   "old": "                            Some(required) => confirmation.confirmations >= required,\n",
+   "new": "                            Some(required) => confirmation.confirmations + 1 >= required,\n"
   },
   {
    "id": "RG22 contract scan treats a shallow block as deep",
@@ -208,8 +208,8 @@
   {
    "id": "RG34 a NoM node that went down counts as answering",
    "file": "src/runtime/nodes.rs",
-   "old": "        let head = self.nom()?.frontier_momentum()?;\n        let chain_time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);\n",
-   "new": "        let head = self.nom()?.frontier_momentum();\n        let chain_time = head.map_or(now, |head| head.timestamp as i64);\n"
+   "old": "        if lag(Some(terms), node, &node.frontier_momentum()?, now)?.is_some() {\n",
+   "new": "        let head = node.frontier_momentum();\n        if head.is_ok_and(|head| !matches!(lag(Some(terms), node, &head, now), Ok(None))) {\n"
   },
   {
    "id": "RG35 a funding that was never deep restored with a node down",
@@ -442,8 +442,8 @@
   {
    "id": "RG73 a first Unlock given to a node that is behind",
    "file": "src/runtime.rs",
-   "old": "        (!nodes::follows(&self.terms, chain_time, at)).then(|| {\n",
-   "new": "        false.then(|| {\n"
+   "old": "        let lag = nodes::lag(Some(&self.terms), self.nodes.nom()?, head, at)?;\n",
+   "new": "        let lag = nodes::lag(Some(&self.terms), self.nodes.nom()?, head, at)?.filter(|_| false);\n"
   },
   {
    "id": "RG74 an Unlock that is out kept from a node that is behind",
@@ -466,14 +466,14 @@
   {
    "id": "RG77 a momentum one second older allowed",
    "file": "src/runtime/nodes.rs",
-   "old": "    now.saturating_sub(chain_time) <= terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag)\n",
-   "new": "    now.saturating_sub(chain_time) <= terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag) + 1\n"
+   "old": "    (now.saturating_sub(time) > most).then_some(Lag::Since(time))\n",
+   "new": "    (now.saturating_sub(time) > most + 1).then_some(Lag::Since(time))\n"
   },
   {
    "id": "RG78 the oldest momentum allowed refused",
    "file": "src/runtime/nodes.rs",
-   "old": "    now.saturating_sub(chain_time) <= terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag)\n",
-   "new": "    now.saturating_sub(chain_time) < terms.map_or(MOST_MOMENTUM_LAG, Terms::momentum_lag)\n"
+   "old": "    (now.saturating_sub(time) > most).then_some(Lag::Since(time))\n",
+   "new": "    (now.saturating_sub(time) >= most).then_some(Lag::Since(time))\n"
   },
   {
    "id": "RG79 a momentum's age without the clocks' difference",
@@ -496,14 +496,14 @@
   {
    "id": "RG82 the momentum's age not read again once an Unlock is built",
    "file": "src/runtime.rs",
-   "old": "            return Ok(self.keeps_t_back(publish, chain_time, now));\n",
+   "old": "            return self.keeps_t_back(publish, &head, now);\n",
    "new": "            return Ok(None);\n"
   },
   {
    "id": "RG83 a first v1a Unlock given to a node that is behind",
    "file": "src/runtime.rs",
-   "old": "        (!nodes::follows(&self.terms, chain_time, at)).then(|| {\n",
-   "new": "        let is_v1b = matches!(self.terms, Terms::V1b(_));\n        (is_v1b && !nodes::follows(&self.terms, chain_time, at)).then(|| {\n"
+   "old": "        let lag = nodes::lag(Some(&self.terms), self.nodes.nom()?, head, at)?;\n",
+   "new": "        let is_v1b = matches!(self.terms, Terms::V1b(_));\n        let lag = nodes::lag(Some(&self.terms), self.nodes.nom()?, head, at)?.filter(|_| is_v1b);\n"
   },
   {
    "id": "RG84 v1a funds committed on a node that is behind",
@@ -724,20 +724,20 @@
   {
    "id": "RG120 an Unlock judged by the newest momentum",
    "file": "src/runtime.rs",
-   "old": "        let above = self.terms.confirmations().saturating_sub(1);\n",
-   "new": "        let above = 0;\n"
+   "old": "        let Some(height) = head.height.checked_sub(above) else {\n",
+   "new": "        let Some(height) = head.height.checked_sub(0) else {\n"
   },
   {
    "id": "RG121 an Unlock judged by a momentum one deeper than agreed",
    "file": "src/runtime.rs",
-   "old": "        let above = self.terms.confirmations().saturating_sub(1);\n",
-   "new": "        let above = self.terms.confirmations();\n"
+   "old": "            true => agreed - 1,\n            false => agreed.max(nodes::SURE),\n",
+   "new": "            true => agreed,\n            false => agreed.max(nodes::SURE),\n"
   },
   {
    "id": "RG122 an Unlock judged by a momentum from before the expiry",
    "file": "src/runtime.rs",
-   "old": "time.filter(|time| *time >= from)",
-   "new": "time"
+   "old": "        if momentum_timestamp < from {\n            return Ok(false);\n        }\n",
+   "new": ""
   },
   {
    "id": "RG123 an Unlock too late without another look for it",
@@ -792,6 +792,192 @@
    "file": "src/runtime.rs",
    "old": "        if own.as_ref().is_err_and(|error| !error.is_transient()) {\n",
    "new": "        if own.is_err() {\n"
+  },
+  {
+   "id": "RG132 the pace of the chain not asked for",
+   "file": "src/runtime/nodes.rs",
+   "old": "        None => slow(node, head),\n        old => Ok(old),\n",
+   "new": "        old => Ok(old),\n"
+  },
+  {
+   "id": "RG133 a pace one second slower allowed",
+   "file": "src/runtime/nodes.rs",
+   "old": "    Ok((took > SPAN_TAKES).then_some",
+   "new": "    Ok((took > SPAN_TAKES + 1).then_some"
+  },
+  {
+   "id": "RG134 the slowest pace allowed refused",
+   "file": "src/runtime/nodes.rs",
+   "old": "    Ok((took > SPAN_TAKES).then_some",
+   "new": "    Ok((took >= SPAN_TAKES).then_some"
+  },
+  {
+   "id": "RG135 the genesis taken for a part of the pace",
+   "file": "src/runtime/nodes.rs",
+   "old": "    let from = head.height.saturating_sub(SPAN).max(2);\n",
+   "new": "    let from = head.height.saturating_sub(SPAN).max(1);\n"
+  },
+  {
+   "id": "RG136 a node that does not show its last momentums keeps the pace",
+   "file": "src/runtime/nodes.rs",
+   "old": ".momentum_time_at(from)?.ok_or(NomError::Response)?;",
+   "new": ".momentum_time_at(from)?.unwrap_or(head.timestamp);"
+  },
+  {
+   "id": "RG137 the own Create counted on a slow branch",
+   "file": "src/runtime.rs",
+   "old": "        Ok(match waits && self.newest()?.slow.is_some() {\n",
+   "new": "        Ok(match waits && false {\n"
+  },
+  {
+   "id": "RG138 a Create that has expired waits for the pace too",
+   "file": "src/runtime.rs",
+   "old": "        let waits = leg == own && now < entry_expiry(&self.terms, leg);\n",
+   "new": "        let waits = leg == own;\n"
+  },
+  {
+   "id": "RG139 a momentum of a slow branch noted as final",
+   "file": "src/runtime.rs",
+   "old": "        if !is_the_peers && self.newest()?.slow.is_some() {\n",
+   "new": "        if false && self.newest()?.slow.is_some() {\n"
+  },
+  {
+   "id": "RG140 an Unlock too late for good on a slow branch",
+   "file": "src/runtime.rs",
+   "old": "        let stays = |time: &i64| self.takes_agreed_for_final() || head.is_in_pace(above, *time);\n",
+   "new": "        let stays = |_: &i64| true;\n"
+  },
+  {
+   "id": "RG141 what ends a leg counted at any pace",
+   "file": "src/runtime.rs",
+   "old": "            if taken.confirmations < agreed || !self.newest()?.settles(height, time, agreed) {\n",
+   "new": "            if taken.confirmations < agreed {\n"
+  },
+  {
+   "id": "RG142 the newest momentum of the first round taken for good",
+   "file": "src/runtime.rs",
+   "old": "        self.newest.set(None);\n",
+   "new": ""
+  },
+  {
+   "id": "RG143 a slow branch not told",
+   "file": "src/runtime.rs",
+   "old": "        self.note_a_slow_chain();\n",
+   "new": ""
+  },
+  {
+   "id": "RG144 a slow branch told in each round",
+   "file": "src/runtime.rs",
+   "old": "        if self.told_of_slow.is_some_and(|at| since(at) < SLOW_AGAIN) {\n            return;\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "RG145 Bob trusts a slow branch that shows no Unlock",
+   "file": "src/runtime/seek.rs",
+   "old": "        matches!(lag, Ok(None))\n",
+   "new": "        matches!(lag, Ok(None | Some(nodes::Lag::Slow { .. })))\n"
+  },
+  {
+   "id": "RG146 what ends a leg counted with the agreed confirmations",
+   "file": "src/runtime/nodes.rs",
+   "old": "        if above + 1 < required.max(SETTLED) {\n",
+   "new": "        if above + 1 < required {\n"
+  },
+  {
+   "id": "RG147 six confirmations enough whatever was agreed",
+   "file": "src/runtime/nodes.rs",
+   "old": "        if above + 1 < required.max(SETTLED) {\n",
+   "new": "        if above + 1 < SETTLED {\n"
+  },
+  {
+   "id": "RG148 a pace ten seconds slower for what ends a leg",
+   "file": "src/runtime/nodes.rs",
+   "old": "        self.time.saturating_sub(time) <= (2 * MOMENTUM * momentums).cast_signed()\n",
+   "new": "        self.time.saturating_sub(time) <= (2 * MOMENTUM * momentums).cast_signed() + 10\n"
+  },
+  {
+   "id": "RG149 the time since the send counted for all momentums",
+   "file": "src/runtime/nodes.rs",
+   "old": "        if above >= SPAN {\n            return self.slow.is_none();\n        }\n",
+   "new": ""
+  },
+  {
+   "id": "RG150 a final momentum keeps nothing below it",
+   "file": "src/runtime.rs",
+   "old": "            self.final_to.set(height);\n",
+   "new": ""
+  },
+  {
+   "id": "RG151 Bob waits for the end of an entry that Alice took",
+   "file": "src/runtime.rs",
+   "old": "                        Some(_) if answers => {}\n",
+   "new": ""
+  },
+  {
+   "id": "RG152 Bob tells Alice nothing although she has his entry",
+   "file": "src/runtime.rs",
+   "old": "        if is_over || self.session().summary().short == LegEnd::Redeemed {\n",
+   "new": "        if is_over {\n"
+  },
+  {
+   "id": "RG153 the peer's entry on a slow branch not noted",
+   "file": "src/runtime.rs",
+   "old": "        if !is_the_peers && self.newest()?.slow.is_some() {\n",
+   "new": "        if self.newest()?.slow.is_some() {\n"
+  },
+  {
+   "id": "RG154 Bob tells Alice nothing although his entry has expired",
+   "file": "src/runtime.rs",
+   "old": "        if is_over || self.session().summary().short == LegEnd::Redeemed {\n",
+   "new": "        if self.session().summary().short == LegEnd::Redeemed {\n"
+  },
+  {
+   "id": "RG155 Bob tells Alice of his entry by a clock that is ahead",
+   "file": "src/runtime.rs",
+   "old": "        let is_over = is_v1a && self.newest().is_ok_and(|head| head.time >= over);\n",
+   "new": "        let is_over = is_v1a && now >= over;\n"
+  },
+  {
+   "id": "RG156 a Create that the chain never took waited for",
+   "file": "src/runtime.rs",
+   "old": "                    if self.was_never_made(leg, &id, now)? {\n",
+   "new": "                    if false && self.was_never_made(leg, &id, now)? {\n"
+  },
+  {
+   "id": "RG157 a Create that was not confirmed yet given up",
+   "file": "src/runtime.rs",
+   "old": "        if self.session().actions().iter().any(goes_out) {\n            return Ok(false);\n        }\n",
+   "new": "        let _ = goes_out;\n"
+  },
+  {
+   "id": "RG158 a Create given up by a momentum from before the expiry",
+   "file": "src/runtime.rs",
+   "old": "        let sure = self.newest_sure()?.filter(|(_, time)| *time >= from);\n",
+   "new": "        let sure = self.newest_sure()?.filter(|(_, time)| *time + 10 >= from);\n"
+  },
+  {
+   "id": "RG159 a Create given up that the node has",
+   "file": "src/runtime.rs",
+   "old": "        if self.held(send)?.is_some() {\n            return Ok(false);\n        }\n        let lapsed",
+   "new": "        let lapsed"
+  },
+  {
+   "id": "RG160 what the chain does not have told from 35 momentums",
+   "file": "src/runtime/nodes.rs",
+   "old": "pub(super) const SURE: u64 = 36;\n",
+   "new": "pub(super) const SURE: u64 = 35;\n"
+  },
+  {
+   "id": "RG161 Bob tells Alice of his entry ten seconds before it is over",
+   "file": "src/runtime.rs",
+   "old": "        let is_over = is_v1a && self.newest().is_ok_and(|head| head.time >= over);\n",
+   "new": "        let is_over = is_v1a && self.newest().is_ok_and(|head| head.time + 10 >= over);\n"
+  },
+  {
+   "id": "RG164 Bob tells Alice of an entry that has expired in v1b too",
+   "file": "src/runtime.rs",
+   "old": "        let is_v1a = matches!(self.terms, Terms::V1a(_));\n",
+   "new": "        let is_v1a = true;\n"
   }
  ]
 }

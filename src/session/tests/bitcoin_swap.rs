@@ -1398,9 +1398,14 @@ fn a_v1b_unlock_that_is_too_late_for_good_ends_the_wait() {
     );
     assert_eq!(late.summary().short, LegEnd::LeftOpen);
 
-    // Bob watches his own entry until it is gone, however long that takes.
+    // Bob watches his own entry until it is gone, however long that takes, unless the
+    // chain never took his Create.
     let mut bob = tick(&advanced(Role::Bob, 7), from);
-    assert_eq!(bob.apply(&lapsed(from), from), Err(Fault::Unexpected));
+    assert_eq!(bob.summary().short, LegEnd::Open);
+    assert_eq!(bob.apply(&lapsed(from - 1), from), Err(Fault::Conflict));
+    assert_eq!(bob.apply(&lapsed(from), from), Ok(true));
+    assert_eq!(bob.summary().short, LegEnd::NotFunded);
+    assert!(bob.summary().done);
 }
 
 /// As in v1a: an Unlock that Alice's node took goes out again past her

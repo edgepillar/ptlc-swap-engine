@@ -2675,6 +2675,11 @@ mod fake_node {
     #[derive(Default)]
     struct Node {
         now: u64,
+        /// How many seconds twelve momentums took, if not ten each.
+        twelve_took: Option<u64>,
+        /// The heights and times of its momentums, the newest first, if it shows no
+        /// others.
+        only: Vec<(u64, i64)>,
         blocks: HashMap<String, Value>,
         frontiers: HashMap<String, Value>,
         unreceived: HashMap<String, Vec<String>>,
@@ -2827,6 +2832,18 @@ mod fake_node {
                 Some((calls, then)) => self.after_calls = Some((calls - 1, then)),
                 None => {}
             }
+            if let Some(newest) = self.only.first() {
+                let momentum = |(height, time): &(u64, i64)| {
+                    json!({"chainIdentifier": 69, "hash": self.momentum_hash(),
+                           "height": height, "timestamp": time})
+                };
+                let asked = |(height, _): &&(u64, i64)| params[0] == *height;
+                let shown = self.only.iter().filter(asked).map(momentum);
+                return Ok(match method {
+                    "ledger.getFrontierMomentum" => momentum(newest),
+                    _ => json!({"list": shown.collect::<Vec<_>>()}),
+                });
+            }
             Ok(match method {
                 "ledger.getFrontierMomentum" => {
                     let mut head = json!({"chainIdentifier": self.chain.unwrap_or(69),
@@ -2838,11 +2855,11 @@ mod fake_node {
                     }
                     head
                 }
-                // The momentums are 10 seconds apart.
                 "ledger.getMomentumsByHeight" => {
                     let height = params[0].as_u64().unwrap();
                     let below = self.height().saturating_sub(height);
-                    let timestamp = self.now.saturating_sub(10 * below);
+                    let took = self.twelve_took.unwrap_or(120) * below / 12;
+                    let timestamp = self.now.saturating_sub(took);
                     let hash = if height == 1 {
                         encode::hex(&GENESIS)
                     } else {
@@ -3315,6 +3332,9 @@ mod fake_node {
             let result = match request["method"].as_str().unwrap() {
                 "ledger.getFrontierMomentum" => Ok(json!({"chainIdentifier": 69,
                     "hash": encode::hex(&[0xaa; 32]), "height": 100, "timestamp": now()})),
+                "ledger.getMomentumsByHeight" => Ok(json!({"list": [{"chainIdentifier": 69,
+                    "hash": encode::hex(&[0xaa; 32]), "height": params[0],
+                    "timestamp": now() - 120}]})),
                 "ledger.getFrontierAccountBlock" => Ok(match shown {
                     Some(_) => call.clone(),
                     None => Value::Null,

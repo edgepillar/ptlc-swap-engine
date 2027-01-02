@@ -204,6 +204,10 @@ pub enum Event {
     /// agreement's confirmations, no momentum up to it holds the Unlock, and
     /// the entry is still there. The contract refuses an Unlock that a later
     /// momentum confirms.
+    ///
+    /// For the leg this role funded: our Create can no longer take effect, in the same
+    /// way, and there is no entry. It was confirmed only in a branch that the node has
+    /// given up. This answers [`Watch::Entry`].
     Lapsed { leg: LegId, momentum_timestamp: i64 },
     /// The contract's current view of one entry; `None` when it does not exist.
     Entry {

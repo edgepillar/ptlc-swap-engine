@@ -89,7 +89,7 @@ jobs:
   devnet:
     name: Devnet acceptance (${{ matrix.suite }}${{ matrix.node == 'v1' && ', v1' || '' }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     strategy:
       # A suite that fails says nothing about the others.
       fail-fast: false

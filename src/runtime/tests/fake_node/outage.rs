@@ -380,6 +380,21 @@ impl Swap {
 
     /// Bob's entry `id` is live at `now`, on the chain and in his journal.
     pub(super) fn entry_is_live(&self, id: [u8; 32], at: i64, now: i64) {
+        let confirmed = Event::Confirmed {
+            intent: Intent::CreateShort,
+            momentum_timestamp: at,
+        };
+        let told = Event::Sent {
+            body: Body::NomFunded { entry_id: id },
+        };
+        self.journal(Role::Bob, at, [confirmed]);
+        self.bob_has_seen_entry(id, at);
+        self.journal(Role::Bob, at, [told]);
+        self.entry_exists(id, now);
+    }
+
+    /// His journal has his entry `id` as live.
+    pub(super) fn bob_has_seen_entry(&self, id: [u8; 32], at: i64) {
         let entry = EntryView {
             id,
             creator: self.agreement.bob.account,
@@ -390,25 +405,12 @@ impl Swap {
             point_lock: self.agreement.adaptor.to_vec(),
             destination: self.agreement.alice.account,
         };
-        self.journal(
-            Role::Bob,
-            at,
-            [
-                Event::Confirmed {
-                    intent: Intent::CreateShort,
-                    momentum_timestamp: at,
-                },
-                Event::Entry {
-                    leg: LegId::Short,
-                    id,
-                    entry: Some(entry),
-                },
-                Event::Sent {
-                    body: Body::NomFunded { entry_id: id },
-                },
-            ],
-        );
-        self.entry_exists(id, now);
+        let seen = Event::Entry {
+            leg: LegId::Short,
+            id,
+            entry: Some(entry),
+        };
+        self.journal(Role::Bob, at, [seen]);
     }
 
     /// The chain holds Bob's entry `id` at `now`.

@@ -1,6 +1,7 @@
 //! What an account has, and what is still on its way to it.
 
-use super::{RuntimeError, UNRECEIVED_PAGE, json, nodes::is_recent, sender};
+pub use super::nodes::Lag;
+use super::{RuntimeError, UNRECEIVED_PAGE, json, nodes, sender};
 use crate::{
     nom::{
         Address, PTLC_CONTRACT, TokenStandard,
@@ -75,13 +76,12 @@ pub fn holdings(node: &NomClient, address: &Address) -> Result<Holdings, Runtime
     })
 }
 
-/// The time of the newest momentum of a node that may not be following the chain at
-/// the local time `now`, so that what it does not show can be there all the same.
+/// Why a node may not be following the chain at the local time `now`, if so: what it
+/// does not show can be there all the same then.
 pub fn left_behind(
     terms: Option<&Terms>,
     node: &NomClient,
     now: i64,
-) -> Result<Option<i64>, RuntimeError> {
-    let time = i64::try_from(node.frontier_momentum()?.timestamp).unwrap_or(i64::MAX);
-    Ok((!is_recent(terms, time, now)).then_some(time))
+) -> Result<Option<Lag>, RuntimeError> {
+    Ok(nodes::lag(terms, node, &node.frontier_momentum()?, now)?)
 }

@@ -135,8 +135,8 @@
   {
    "id": "RP23 a refund that a claim in the mempool keeps out",
    "file": "src/runtime.rs",
-   "old": "            None => true,\n",
-   "new": "            None => return Ok(()),\n"
+   "old": "            Some(0) => false,\n            None => true,\n",
+   "new": "            Some(0) => false,\n            None => return Ok(()),\n"
   },
   {
    "id": "RP24 a climb that goes by time alone",

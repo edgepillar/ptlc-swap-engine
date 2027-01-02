@@ -98,7 +98,7 @@ use ptlc_swap_engine::{
         bump::Bump,
         devnet,
         funding::{RefundError, output_address, refund_by_hand},
-        holdings::{holdings, left_behind},
+        holdings::{Lag, holdings, left_behind},
         keystore::{
             BitcoinOutput, Card, Keystore, KeystoreError, MIN_PASSPHRASE, random, read_passphrase,
             read_seed,
@@ -1679,19 +1679,17 @@ fn show_balance(options: &Options) -> Result<(), Failure> {
     let locked = locked.transpose().map_err(context)?;
     println!("{}", balance::told(&account, &holdings, locked.as_deref()));
     let behind = left_behind(None, &node, unix_now()).map_err(context)?;
-    if let Some(time) = behind {
-        println!("{}", behind_since(time));
+    if let Some(lag) = behind {
+        println!("{}", may_hide(lag));
     }
     Ok(())
 }
 
-/// What to make of a node whose newest momentum is from `time`.
-fn behind_since(time: i64) -> String {
+/// What to make of a node that may not follow the chain.
+fn may_hide(lag: Lag) -> String {
     format!(
-        "The node's newest momentum is from {}: it is behind or has no peers, the chain stands \
-         still, or the clock of this computer is wrong. What it does not show can be there all the \
-         same: ask another node too, with --rpc.",
-        utc(time)
+        "The node may not follow the chain: {lag}. What it does not show can be there all the same: \
+         ask another node too, with --rpc."
     )
 }
 
@@ -2427,7 +2425,7 @@ fn the_open_entry(
         // Such a node may only not have heard of the lock.
         Err(error) => {
             return Err(match left_behind(terms, node, unix_now()) {
-                Ok(Some(time)) => format!("{error}.\n{}", behind_since(time)),
+                Ok(Some(lag)) => format!("{error}.\n{}", may_hide(lag)),
                 _ => error,
             });
         }
@@ -3397,7 +3395,7 @@ mod tests {
         assert!(unsure.contains(&error), "{unsure}");
         assert!(unsure.contains("may not have all yet"), "{unsure}");
         assert!(unsure.contains("clock"), "{unsure}");
-        let behind = behind_since(1_800_000_000);
+        let behind = may_hide(Lag::Since(1_800_000_000));
         assert!(behind.contains("2027-01-15 08:00:00 UTC"), "{behind}");
     }
 

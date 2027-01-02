@@ -260,11 +260,11 @@ impl<T: Transport> Runtime<T> {
 
     /// Whether the NoM node answers and can be following its chain.
     fn follows_the_chain(&self, now: i64) -> bool {
-        let head = self.nodes.nom().map(NomClient::frontier_momentum);
-        head.ok().and_then(Result::ok).is_some_and(|head| {
-            let time = i64::try_from(head.timestamp).unwrap_or(i64::MAX);
-            nodes::follows(&self.terms, time, now)
-        })
+        let lag = self.nodes.nom().and_then(|node| {
+            let head = node.frontier_momentum()?;
+            Ok(nodes::lag(Some(&self.terms), node, &head, now)?)
+        });
+        matches!(lag, Ok(None))
     }
 
     /// Ask the further nodes for the Unlock, once more at once if the entry is

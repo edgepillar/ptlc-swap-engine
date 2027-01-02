@@ -43,7 +43,7 @@ fn both_away_until(run: &mut Run, time: i64) {
 }
 
 /// The journal of a party, to put back later.
-fn copy(run: &Run, role: Role) -> (PathBuf, Vec<u8>) {
+pub(super) fn copy(run: &Run, role: Role) -> (PathBuf, Vec<u8>) {
     let journal = run.world.borrow_mut().party(role).folder.clone();
     let journal = journal.join("session-v1.journal");
     let bytes = fs::read(&journal).unwrap();
@@ -51,13 +51,13 @@ fn copy(run: &Run, role: Role) -> (PathBuf, Vec<u8>) {
 }
 
 /// Stop the party's process, and go on from `copy`.
-fn go_on_from(run: &mut Run, role: Role, (journal, bytes): &(PathBuf, Vec<u8>)) {
+pub(super) fn go_on_from(run: &mut Run, role: Role, (journal, bytes): &(PathBuf, Vec<u8>)) {
     let process = &mut run.processes[role as usize];
     (process.runtime, process.finished) = (None, None);
     fs::write(journal, bytes).unwrap();
 }
 
-fn refused(run: &Run, role: Role) -> bool {
+pub(super) fn refused(run: &Run, role: Role) -> bool {
     run.processes[role as usize].last.contains(REFUSED)
 }
 
@@ -513,7 +513,7 @@ fn a_bob_whose_copy_never_saw_his_entry_still_answers() {
 }
 
 /// Take the Create that `run` has named for the party's own, by hand.
-fn adopts(run: &mut Run, role: Role) -> Result<(), AdoptError> {
+pub(super) fn adopts(run: &mut Run, role: Role) -> Result<(), AdoptError> {
     let last = &run.processes[role as usize].last;
     let id = last.strip_prefix("block ").and_then(|rest| rest.get(..64));
     let id = crate::rpc::as_hex(id.unwrap_or_else(|| panic!("{last}"))).unwrap();
@@ -543,17 +543,19 @@ fn adopts_in(run: &Run, role: Role, at: [&PathBuf; 2], id: &Hash) -> Result<(), 
 
 /// Other software sends this call of the contract from Bob's account.
 fn sends(run: &Run, call: ContractCall) -> Hash {
-    sends_to(run, Role::Bob, PTLC_CONTRACT, call)
+    sends_to(run, [Role::Bob; 2], PTLC_CONTRACT, call)
 }
 
-fn sends_to(run: &Run, role: Role, to: Address, (amount, token, data): ContractCall) -> Hash {
+/// Other software sends this from the account of `whose`, to the node of `at`.
+pub(super) fn sends_to(run: &Run, [whose, at]: [Role; 2], to: Address, call: ContractCall) -> Hash {
+    let (amount, token, data) = call;
     let folder = {
         let mut world = run.world.borrow_mut();
-        world.acts = role;
-        world.party(role).folder.clone()
+        world.acts = at;
+        world.party(whose).folder.clone()
     };
     let keys = Keystore::open(&folder).unwrap();
-    let node = node(role);
+    let node = node(at);
     let own = keys.account().address();
     let chain_id = node.frontier_momentum().unwrap().chain_id;
     let position = node.next_position(chain_id, &own).unwrap();
@@ -863,10 +865,10 @@ fn a_create_that_differs_in_one_thing_is_not_adopted() {
                 "expiry",
                 sends(&run, create_call(&later, LegId::Short).unwrap()),
             ),
-            ("address", sends_to(&run, Role::Bob, elsewhere, call())),
+            ("address", sends_to(&run, [Role::Bob; 2], elsewhere, call())),
             (
                 "account",
-                sends_to(&run, Role::Alice, PTLC_CONTRACT, call()),
+                sends_to(&run, [Role::Alice; 2], PTLC_CONTRACT, call()),
             ),
         ];
         let his = sends(&run, call());
@@ -940,7 +942,7 @@ fn goes_on_from_before_his_lock(v1b: bool, then: impl Fn(&mut Run), minutes: i64
     run
 }
 
-fn bob_is_away(run: &mut Run) {
+pub(super) fn bob_is_away(run: &mut Run) {
     run.processes[1].runtime = None;
     run.processes[1].next = i64::MAX;
 }

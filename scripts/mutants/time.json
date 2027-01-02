@@ -80,7 +80,7 @@
   {
    "id": "TM13 `t` shown past the deadline of the local clock",
    "file": "src/runtime.rs",
-   "old": "        if !self.chain_lets(publish, at) {\n            return Some(\"it reveals `t`, and the local clock is past its deadline\".to_owned());\n        }\n",
+   "old": "        if !self.chain_lets(publish, at) {\n            let why = \"it reveals `t`, and the local clock is past its deadline\";\n            return Ok(Some(why.to_owned()));\n        }\n",
    "new": ""
   },
   {

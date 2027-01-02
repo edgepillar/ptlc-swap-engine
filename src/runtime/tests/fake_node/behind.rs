@@ -1,13 +1,18 @@
 //! A NoM node that answers but does not follow its chain: its newest
-//! momentum is older than the agreement's timing allows.
+//! momentum is older than the agreement's timing allows, or its last ones came
+//! too slowly for the chain that most pillars make.
 
 use super::{
-    dropped::{alice_may_unlock, forget, prepared_unlock, swap},
+    dropped::{alice_may_unlock, forget, forget_sends, prepared_unlock, swap},
     outage::{Swap, V1a, noted},
     *,
 };
-use crate::session::{
-    Event, LegEnd, Witness, message::Body, tests::bitcoin_swap::bitcoin_agreement,
+use crate::{
+    runtime::{
+        clock,
+        nodes::{self, Head, Lag},
+    },
+    session::{Event, LegEnd, Witness, message::Body, tests::bitcoin_swap::bitcoin_agreement},
 };
 
 /// Put the node's newest momentum `age` seconds before `now`.
@@ -15,6 +20,12 @@ fn behind(node: &Mutex<Node>, now: i64, age: i64) {
     let mut node = node.lock().unwrap();
     node.now = (now - age) as u64;
     node.momentum += 1;
+}
+
+/// Its newest momentum is from `now`, and the last twelve took so many seconds.
+fn slow(node: &Mutex<Node>, now: i64, took: u64) {
+    behind(node, now, 0);
+    node.lock().unwrap().twelve_took = Some(took);
 }
 
 /// The node is syncing and has not reached the Create of entry `id`. The
@@ -467,4 +478,285 @@ fn a_verdict_waits_for_a_node_that_has_removed_the_entry() {
         LegEnd::Reclaimed,
         "{notes:?}"
     );
+}
+
+/// The node of a pillar can be on a branch that this pillar alone makes. Each of
+/// its momentums is new then, and they come slowly. It gets no Create, no
+/// funding and no Unlock that shows `t`, and Bob tells Alice nothing of his entry.
+#[test]
+fn a_branch_that_few_pillars_make_is_not_the_chain() {
+    let why = "its last 12 momentums took 241 s, and they should take 120 s";
+    for journaled in [false, true] {
+        let swap = swap();
+        alice_may_unlock(&swap);
+        if journaled {
+            prepared_unlock(&swap);
+        }
+        let now = swap.agreement.alice_unlock_deadline() - 5;
+        let mut alice = swap.start(Role::Alice).unwrap();
+        slow(&swap.node, now, 241);
+        alice.round(now).unwrap();
+        let held = "holding UnlockShort: it reveals `t`, and the NoM node may not follow the chain";
+        assert!(noted(&mut alice, &format!("{held}: {why}")), "{journaled}");
+        assert!(!alice.session().revealed());
+        assert_eq!(forget(&swap), 0);
+
+        slow(&swap.node, now, 240);
+        alice.round(now).unwrap();
+        assert!(alice.session().revealed(), "{:?}", alice.take_notes());
+        assert_eq!(forget(&swap), 1);
+    }
+
+    let swap = Swap::new(bitcoin_agreement());
+    let at = swap.early();
+    swap.bob_creates(at);
+    let mut bob = swap.start(Role::Bob).unwrap();
+    slow(&swap.node, at + 1, 241);
+    bob.round(at + 1).unwrap();
+    assert!(noted(&mut bob, "holding CreateShort"));
+    assert_eq!(swap.contract_sends(), 0);
+    slow(&swap.node, at + 2, 240);
+    let _ = bob.round(at + 2);
+    assert_eq!(swap.contract_sends(), 1, "{:?}", bob.take_notes());
+
+    let swap = Swap::new(bitcoin_agreement());
+    let at = swap.agreement.alice_fund_deadline() - 300;
+    swap.alice_may_fund(at);
+    let mut alice = swap.start(Role::Alice).unwrap();
+    slow(&swap.node, at + 1, 241);
+    let _ = alice.round(at + 1);
+    assert!(noted(&mut alice, "holding FundBitcoin"));
+    assert!(swap.broadcast().is_none());
+
+    let swap = Swap::new(bitcoin_agreement());
+    let at = swap.early();
+    let id = swap.bob_creates(at);
+    swap.entry_is_live(id, at + 1, at + 1);
+    slow(&swap.node, at + 2, 241);
+    let mut bob = swap.start_at(Role::Bob, at + 2).unwrap();
+    let _ = bob.round(at + 2);
+    assert!(noted(&mut bob, "holding the message about our entry"));
+    assert!(!swap.alice_told(id));
+}
+
+/// In v1b, Bob needs nothing of that message to read `t`. So it also waits for the node
+/// once his entry has expired.
+#[test]
+fn a_v1b_message_waits_for_the_node_also_after_the_expiry() {
+    for took in [241, 240] {
+        let swap = Swap::new(bitcoin_agreement());
+        let at = swap.early();
+        let id = swap.bob_creates(at);
+        swap.bob_has_seen_entry(id, at + 1);
+        swap.entry_exists(id, at + 1);
+        let late = swap.late();
+        slow(&swap.node, late, took);
+        let mut bob = swap.start_at(Role::Bob, late).unwrap();
+        let _ = bob.round(late);
+        let held = noted(&mut bob, "holding the message about our entry");
+        assert_eq!((held, swap.alice_told(id)), (took == 241, took == 240));
+    }
+}
+
+/// What such a branch confirms can all be gone once the node is back on the chain.
+/// So his Create does not count there. Once it has expired, he waits for that no
+/// more: Alice may have his entry, and then he has to answer.
+#[test]
+fn a_create_counts_on_a_slow_branch_only_once_it_has_expired() {
+    let told = "the NoM node may not follow the chain: its last 12 momentums took 241 s";
+    let expiry = bitcoin_agreement().nom.expiry;
+    for (after, took, counts) in [(3, 241, false), (3, 240, true), (expiry, 241, true)] {
+        let swap = Swap::new(bitcoin_agreement());
+        let at = swap.early();
+        swap.bob_creates(at);
+        let mut bob = swap.start(Role::Bob).unwrap();
+        swap.node.lock().unwrap().depth = Some(0);
+        slow(&swap.node, at + 1, 240);
+        let _ = bob.round(at + 1);
+        assert_eq!(swap.contract_sends(), 1);
+        assert!(!noted(&mut bob, "CreateShort confirmed"));
+        swap.node.lock().unwrap().depth = None;
+        swap.entry_exists(bob.session().own_entry().unwrap(), at + 2);
+        let now = expiry.min(at + after);
+        slow(&swap.node, now, took);
+        let _ = bob.round(now);
+        let notes = bob.take_notes();
+        let says = |what: &str| notes.iter().any(|note| note.starts_with(what));
+        assert_eq!(
+            says("CreateShort confirmed"),
+            counts,
+            "{now} {took} {notes:?}"
+        );
+        assert_eq!(says(told), took == 241, "{notes:?}");
+        // Nothing of such a branch is noted as final either.
+        assert_eq!(bob.watch.momentums.is_empty(), took == 241);
+    }
+}
+
+/// No momentum of such a branch says that it is too late for her Unlock for good.
+#[test]
+fn a_slow_branch_gives_no_unlock_up() {
+    let swap = swap();
+    alice_may_unlock(&swap);
+    let mut alice = swap.start(Role::Alice).unwrap();
+    let deadline = swap.agreement.alice_unlock_deadline();
+    slow(&swap.node, deadline - 5, 120);
+    alice.round(deadline - 5).unwrap();
+    assert!(alice.session().revealed());
+    forget_sends(&swap, Role::Alice);
+    alice.assumes_final = false;
+    // It goes by the momentum with 36 above it.
+    let from = swap.agreement.reclaim_from();
+    for (now, twelve_took, is_over) in [
+        (from + 760, 252, false),
+        (from + 719, 240, false),
+        (from + 359, 120, false),
+        (from + 360, 120, true),
+    ] {
+        slow(&swap.node, now, twelve_took);
+        alice.round(now).unwrap();
+        assert_eq!(
+            noted(&mut alice, "too late for good"),
+            is_over,
+            "{now} {twelve_took}"
+        );
+    }
+}
+
+/// Only a branch that the node has given up had his Create, and his journal has it
+/// confirmed. Once his entry has expired, no chain can take that Create any more, and
+/// he waits for nothing. He goes by a chain that most pillars make, as it is at the
+/// same moment. The same holds if his journal has only the entry, and not if it has
+/// neither: then the Create goes out again.
+#[test]
+fn a_create_that_the_chain_never_took_ends_the_leg() {
+    let from = bitcoin_agreement().reclaim_from();
+    let is_over = |now: i64, twelve_took: u64, there: &str| {
+        let swap = Swap::new(bitcoin_agreement());
+        let at = swap.early();
+        let id = swap.bob_creates(at);
+        match there {
+            "nothing but a sent Create" => {}
+            "nothing but a seen entry" => swap.bob_has_seen_entry(id, at + 1),
+            _ => swap.entry_is_live(id, at + 1, at + 1),
+        }
+        let id = encode::hex(&id);
+        {
+            let mut node = swap.node.lock().unwrap();
+            if there != "the entry" {
+                node.entries.remove(&id);
+            }
+            if there != "the block" {
+                node.blocks.remove(&id);
+            }
+        }
+        let mut bob = swap.start(Role::Bob).unwrap();
+        bob.assumes_final = false;
+        slow(&swap.node, now, twelve_took);
+        let _ = bob.round(now);
+        let is_told = noted(&mut bob, "was only in a branch that the node has given up");
+        let short = bob.session().summary().short;
+        // The contract pays back one that goes out again, and that ends the leg too.
+        let not_funded = is_told || there == "nothing but a sent Create";
+        assert_eq!(short == LegEnd::NotFunded, not_funded, "{short:?} {there}");
+        is_told
+    };
+    for (now, twelve_took, there, expected) in [
+        (from + 360, 120, "nothing", true),
+        (from + 359, 120, "nothing", false),
+        (from + 720, 240, "nothing", true),
+        (from + 732, 244, "nothing", false),
+        (from + 360, 120, "the block", false),
+        (from + 360, 120, "the entry", false),
+        (from + 360, 120, "nothing but a seen entry", true),
+        (from + 360, 120, "nothing but a sent Create", false),
+    ] {
+        let given = is_over(now, twelve_took, there);
+        assert_eq!(given, expected, "{} {twelve_took} {there}", now - from);
+    }
+}
+
+/// What ends a leg needs six confirmations at least, and the momentums above it
+/// have to keep half the pace. Those below it do not count: most pillars can have
+/// made them.
+#[test]
+fn what_ends_a_leg_needs_momentums_above_it_that_keep_the_pace() {
+    let slow = Lag::Slow {
+        momentums: 12,
+        took: 241,
+    };
+    for (above, took, required, slow, settles) in [
+        (4, 40, 1, None, false),
+        (5, 50, 1, None, true),
+        (5, 100, 6, Some(slow), true),
+        (5, 101, 1, None, false),
+        (6, 60, 8, None, false),
+        (7, 140, 8, None, true),
+        (11, 220, 1, Some(slow), true),
+        (11, 221, 1, None, false),
+        (12, 9_000, 1, None, true),
+        (12, 120, 1, Some(slow), false),
+        (12, 120, 14, None, false),
+    ] {
+        let (height, time) = (500, 1_800_000_000);
+        let head = Head { height, time, slow };
+        let given = head.settles(height - above, time - took, required);
+        assert_eq!(given, settles, "{above} {took} {required}");
+        // One that came after the newest momentum was read.
+        assert!(!head.settles(height + 1, time, required));
+    }
+}
+
+/// The party reads of it every ten minutes, and not in each round.
+#[test]
+fn a_party_reads_every_ten_minutes_that_its_node_may_not_follow() {
+    let swap = Swap::new(bitcoin_agreement());
+    let at = swap.early();
+    swap.bob_creates(at);
+    let mut bob = swap.start(Role::Bob).unwrap();
+    slow(&swap.node, at + 1, 240);
+    let _ = bob.round(at + 1);
+    let told = "start it with the --rpc of another node";
+    assert!(!noted(&mut bob, told));
+    for (ago, is_told) in [(None, true), (Some(590), false), (Some(600), true)] {
+        bob.told_of_slow = ago.map(|ago| clock() - Duration::from_secs(ago));
+        slow(&swap.node, at + 2, 241);
+        let _ = bob.round(at + 2);
+        assert_eq!(noted(&mut bob, told), is_told, "{ago:?}");
+    }
+}
+
+/// The genesis says nothing of the pace: it can be from long before the second
+/// momentum. And a node that does not show a momentum below its newest one
+/// contradicts itself, which says nothing good.
+#[test]
+fn the_pace_of_a_node_is_read_from_its_last_momentums() {
+    let at = now();
+    // `shown` is another momentum of the node, and how long before the newest one
+    // it was made.
+    let lag = |height: u64, age: i64, shown: Option<(u64, i64)>| {
+        let newest = at - age;
+        let other = shown.map(|(height, took)| (height, newest - took));
+        let only = [(height, newest)].into_iter().chain(other).collect();
+        let node = Node {
+            only,
+            ..Node::default()
+        };
+        let node = NomClient::new(&serve(Arc::new(Mutex::new(node))), Limits::default()).unwrap();
+        let head = node.frontier_momentum().unwrap();
+        nodes::lag(None, &node, &head, at).map_err(|error| error.to_string())
+    };
+    let slow = |momentums, took| Ok(Some(Lag::Slow { momentums, took }));
+    for height in [1, 2] {
+        assert_eq!(lag(height, 0, None), Ok(None));
+    }
+    for (height, from, momentums) in [(3, 2, 1), (14, 2, 12), (15, 3, 12), (500, 488, 12)] {
+        assert_eq!(lag(height, 0, Some((from, 240))), Ok(None));
+        assert_eq!(lag(height, 360, Some((from, 241))), slow(momentums, 241));
+        assert_eq!(lag(height, 361, None), Ok(Some(Lag::Since(at - 361))));
+    }
+    // A clock that went back does not make them slow.
+    assert_eq!(lag(500, 0, Some((488, -5))), Ok(None));
+    let nothing = lag(500, 0, Some((487, 120)));
+    assert_eq!(nothing, Err("malformed NoM RPC response".to_owned()));
 }
