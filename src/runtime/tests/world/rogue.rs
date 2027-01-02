@@ -338,7 +338,8 @@ impl Rogue {
             let left = (until - now).max(0);
             // Alice may have to try her way into the chain before she unlocks.
             match step {
-                "tell" if waits => return until + rng.range(-240, -5),
+                // She still has to have the time for that after the entry has expired.
+                "tell" if waits => return until + rng.range(-600, -60),
                 "unlock" if waits => return until + rng.range(-60, -5),
                 "unlock" if self.ways.wrote && !rng.one_in(3) => {
                     return until + rng.range(-25, -1);
@@ -1283,12 +1284,13 @@ fn wrong(run: &Run, role: Role) -> Option<String> {
                 Role::Alice => end == LegEnd::Reclaimed,
                 Role::Bob => got && time.is_some_and(|time| time < early),
             };
-            // A claim that waits with a large child pays little for each byte and
-            // much in all. A refund that takes its place has to pay more than
-            // that, and an offer can be twice as much as one that was too little.
+            // A claim with a child pays much in all. It waits if the child is large and
+            // so pays little for each byte, or if it has come after the last block. A
+            // refund that takes its place has to pay more than that, and an offer can be
+            // twice as much as one that was too little.
             let outbids = role == Role::Alice
                 && run.rogue.as_ref().is_some_and(|rogue| {
-                    rogue.spend.is_some() && matches!(rogue.ways.cheap, Some(BadFee::Heavy))
+                    rogue.spend.is_some() && !matches!(rogue.ways.cheap, Some(BadFee::Agreed))
                 });
             let against = match outbids {
                 true => HEAVY_SAT + agreement.bitcoin.fee_sat,

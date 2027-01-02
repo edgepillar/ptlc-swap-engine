@@ -259,6 +259,38 @@ fn a_further_node_shows_bob_the_unlock() {
     }
 }
 
+/// His node stops, and he asks the further one right before Alice unlocks. Once his own
+/// shows that the entry is gone, and no Unlock of it, he does not wait for the minute to
+/// pass, and reads of nothing that he misses.
+#[test]
+fn he_asks_again_at_once_when_his_entry_is_gone() {
+    for v1b in [false, true] {
+        let run = quiet(v1b);
+        run.world.borrow_mut().plan.further[1] = true;
+        let mut run = without(run, &[]);
+        let told = ["sent ShortFunded", "sent NomFunded"][usize::from(v1b)];
+        assert!(run.until(|run| run.noted(Role::Bob, told)), "{v1b}");
+        let hides = Some((Role::Bob, places(&run).to_vec()));
+        let now = run.world.borrow().now();
+        // He asks after three rounds without his node, and a minute later.
+        let poll = run.world.borrow().plan.poll[1] * 1_000;
+        let asks = now + 3 * poll + MINUTE;
+        run.processes[0].runtime = None;
+        run.processes[0].next = asks;
+        {
+            let mut world = run.world.borrow_mut();
+            world.hides = hides;
+            let stops = (now, asks + 2 * poll, Fault::NodeStops(Role::Bob), false);
+            world.faults.push(stops);
+            world.catch_up();
+        }
+        run.go();
+        assert!(run.noted(Role::Bob, SHOWN), "{v1b}");
+        assert!(!run.noted(Role::Bob, NOTE), "{v1b}");
+        assert_eq!(ended(&run, Role::Bob), SETTLED, "{v1b}");
+    }
+}
+
 /// Without a further node, one that is cut off for long is no reason to wait and
 /// see. He reads of it after a minute, and not of a short stop.
 #[test]

@@ -1732,6 +1732,23 @@ mod chain_clock {
         assert!(chain_permits(&terms, Role::Bob, reclaim, expiry));
     }
 
+    /// Once the contract refuses each Unlock of hers, his message gives nothing away.
+    /// In v1b he needs nothing of it.
+    #[test]
+    fn an_entry_is_out_of_her_reach_only_in_v1a_and_past_its_expiry() {
+        let (v1a, v1b) = (agreement(), bitcoin_agreement());
+        let over = v1a.reclaim_from(LegId::Short);
+        assert!(over > v1a.short.expiry);
+        let v1a = Terms::V1a(v1a);
+        assert!(!crate::runtime::is_out_of_her_reach(&v1a, over - 1));
+        assert!(crate::runtime::is_out_of_her_reach(&v1a, over));
+        let later = v1b.reclaim_from() + 1_000;
+        assert!(!crate::runtime::is_out_of_her_reach(
+            &Terms::V1b(v1b),
+            later
+        ));
+    }
+
     /// A Create goes out before the funder's deadline, and again from the
     /// entry's expiry on, when the contract refuses and refunds it; never
     /// in between.
@@ -2743,6 +2760,8 @@ mod fake_node {
         asked: Vec<String>,
         /// Whether the node answers every call with an error.
         down: bool,
+        /// After how many more calls it answers a single one with an error.
+        fails_after: Option<usize>,
         /// Whether the party's disk is full once the node has a block of it.
         fills_the_disk: bool,
         /// Whether the node takes each published block and loses it at once,
@@ -2823,6 +2842,11 @@ mod fake_node {
         fn handle(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
             if self.down {
                 return Err("down");
+            }
+            match self.fails_after.take() {
+                Some(0) => return Err("down"),
+                Some(calls) => self.fails_after = Some(calls - 1),
+                None => {}
             }
             if self.fills_the_disk && method == "ledger.publishRawTransaction" {
                 crate::simulated::fill_the_disk(true);

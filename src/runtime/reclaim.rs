@@ -19,7 +19,7 @@ use super::{
     holdings::unreceived,
     json, keystore,
     keystore::Keystore,
-    nodes::{self, Head, SETTLED},
+    nodes::{self, Head},
     sender, solve,
 };
 use crate::{
@@ -150,7 +150,7 @@ pub fn reclaim_by_hand(
         node,
         address: keys.account().address(),
         chain_id: head.chain_id,
-        settled: known.map_or(SETTLED, |(terms, _)| terms.confirmations().max(SETTLED)),
+        agreed: known.map_or(1, |(terms, _)| terms.confirmations()),
     };
     // Before the account's blocks: if somebody else's Reclaim has taken the
     // entry by now, a momentum has that one, and they show it.
@@ -253,7 +253,7 @@ pub fn receive_by_hand(
         node,
         address: keys.account().address(),
         chain_id: head.chain_id,
-        settled: terms.map_or(SETTLED, |terms| terms.confirmations().max(SETTLED)),
+        agreed: terms.map_or(1, Terms::confirmations),
     };
     let (sends, more) = unreceived(node, &account.address, UNRECEIVED_PAGES)?;
     let own = account.blocks()?;
@@ -391,7 +391,7 @@ pub fn open_entries(
         node,
         address: keys.account().address(),
         chain_id: node.frontier_momentum()?.chain_id,
-        settled: SETTLED,
+        agreed: 1,
     };
     let own = account.blocks()?;
     let mut open = Vec::new();
@@ -429,7 +429,7 @@ pub(super) fn takes_back(
         node,
         address: keys.account().address(),
         chain_id,
-        settled: SETTLED,
+        agreed: 1,
     };
     let call = abi::reclaim(id);
     // Before the blocks: the contract receives only what a momentum has. So if the
@@ -476,8 +476,9 @@ struct Account<'a> {
     node: &'a NomClient,
     address: Address,
     chain_id: u64,
-    /// How deep the receive has to be.
-    settled: u64,
+    /// How many confirmations the agreement asks for, or one without it. What settles
+    /// has more in any case ([`Head::settles`]).
+    agreed: u64,
 }
 
 impl Account<'_> {
@@ -534,11 +535,7 @@ impl Account<'_> {
     /// Whether no branch can take the block away any more.
     fn has_settled(&self, block: &ObservedBlock, newest: Head) -> bool {
         block.confirmation.is_some_and(|taken| {
-            newest.settles(
-                taken.momentum_height,
-                taken.momentum_timestamp,
-                self.settled,
-            )
+            newest.settles(taken.momentum_height, taken.momentum_timestamp, self.agreed)
         })
     }
 
