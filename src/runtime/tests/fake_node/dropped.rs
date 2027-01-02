@@ -845,6 +845,44 @@ fn a_replaced_create_that_comes_back_makes_the_entry() {
     );
 }
 
+/// The same once the later one has counted and its entry was seen, in a branch that the
+/// node has given up. The earlier one has to be as deep as agreed for that.
+#[test]
+fn a_replaced_create_comes_back_also_once_the_later_one_has_counted() {
+    let swap = swap();
+    let at = swap.early();
+    swap.bob_creates(at);
+    swap.node.lock().unwrap().depth = Some(1);
+    let mut bob = swap.start(Role::Bob).unwrap();
+    round(&swap, &mut bob, at + 1);
+    let first = on_top(&swap, Role::Bob).unwrap();
+    forget_sends(&swap, Role::Bob);
+    round(&swap, &mut bob, at + 2);
+    let second = hash_of(&on_top(&swap, Role::Bob).unwrap());
+    assert_eq!(bob.session().own_entry(), Some(second));
+    swap.node.lock().unwrap().depth = Some(2);
+    swap.entry_exists(second, at + 3);
+    round(&swap, &mut bob, at + 3);
+    assert!(swap.alice_told(second), "{:?}", bob.take_notes());
+
+    comes_back(&swap, Role::Bob, first.clone(), at + 4);
+    let hashes = [second, hash_of(&first)].map(|hash| encode::hex(&hash));
+    for (depth, own) in [(1, second), (2, hash_of(&first))] {
+        {
+            let mut node = swap.node.lock().unwrap();
+            node.entries.remove(&hashes[0]);
+            node.blocks.remove(&hashes[0]);
+            // The round comes with one more momentum.
+            let height = node.height() + 2 - depth;
+            let block = node.blocks.get_mut(&hashes[1]).unwrap();
+            block["confirmationDetail"]["momentumHeight"] = json!(height);
+        }
+        round(&swap, &mut bob, at + 4);
+        assert_eq!(bob.session().own_entry(), Some(own), "{depth}");
+    }
+    assert_eq!(swap.contract_sends(), 1);
+}
+
 /// The process stopped, or lost the answer, right after the node took the
 /// Unlock, so that is not journaled. A process that starts past the deadline
 /// finds the Unlock on the node, in a momentum or in the pool.

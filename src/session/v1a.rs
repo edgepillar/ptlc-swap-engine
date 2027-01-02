@@ -288,13 +288,21 @@ impl Funded {
         }
     }
 
-    /// Take a replaced Create back. The entry's id is the Create's hash, so
-    /// this ends once an entry was seen.
+    /// Take a replaced Create back. The entry's id is the Create's hash. So if the
+    /// later one has counted, in a branch that the node has given up, nothing holds any
+    /// more that was known of its entry, and a Reclaim of that one takes back nothing.
     pub(super) fn restore_create(&mut self, hash: Hash) -> Result<(), Fault> {
-        if self.presence != Presence::Unseen {
-            return Err(Fault::Conflict);
-        }
-        self.create.restore(hash)
+        let mut create = ChainSend {
+            confirmed: None,
+            lapsed: false,
+            ..self.create.clone()
+        };
+        create.restore(hash)?;
+        *self = Self {
+            create,
+            ..Self::default()
+        };
+        Ok(())
     }
 
     /// Take a Create of another copy of this session for ours.

@@ -101,6 +101,12 @@
    "file": "src/session/journal.rs",
    "old": "                    send.confirmed &= send.intent != create;\n",
    "new": "                    let _ = (create, send);\n"
+  },
+  {
+   "id": "J17 a Reclaim of an entry that is gone with its branch kept",
+   "file": "src/session/journal.rs",
+   "old": "                self.prepared.retain(|send| Some(send.intent) != reclaim);\n",
+   "new": "                let _ = reclaim;\n"
   }
  ]
 }

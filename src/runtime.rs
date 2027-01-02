@@ -493,6 +493,14 @@ fn create_call(terms: &Terms, leg: LegId) -> Result<ContractCall, RuntimeError> 
     ))
 }
 
+/// The leg that `role` funds.
+fn own_leg(role: Role) -> LegId {
+    match role {
+        Role::Alice => LegId::Long,
+        Role::Bob => LegId::Short,
+    }
+}
+
 /// When the NoM entry of `leg` expires.
 fn entry_expiry(terms: &Terms, leg: LegId) -> i64 {
     match terms {
@@ -757,11 +765,7 @@ fn keys_match(keys: &Keystore, terms: &Terms, role: Role) -> bool {
     };
     let profile_ok = match terms {
         Terms::V1a(agreement) => {
-            let funded = match role {
-                Role::Alice => LegId::Long,
-                Role::Bob => LegId::Short,
-            };
-            keys.lock().verification_key().to_bytes() == agreement.leg(funded).lock_key
+            keys.lock().verification_key().to_bytes() == agreement.leg(own_leg(role)).lock_key
         }
         Terms::V1b(agreement) => {
             let leg = &agreement.bitcoin;
@@ -1038,6 +1042,10 @@ impl<T: Transport> Runtime<T> {
             begun => _ = begun?,
         }
         self.look_at_the_start(now)?;
+        match self.take_a_create_back(now) {
+            Err(error) if self.goes_on_after(&error) => keep(&mut trouble, error),
+            back => _ = back?,
+        }
         for _ in 0..32 {
             let (actions, at_stake) = (self.session().actions(), self.at_stake());
             let execute = |action| self.execute(action, now);
@@ -2937,6 +2945,32 @@ impl<T: Transport> Runtime<T> {
         Ok(changed)
     }
 
+    /// Go on with a Create of ours that was replaced, if the chain has that one for good.
+    /// The later one can have counted all the same, in a branch that the node has given
+    /// up. Returns whether there is one.
+    ///
+    /// The session asks for nothing that would tell this once it takes the later one for
+    /// paid back. So each round looks, which costs nothing while no Create was replaced.
+    /// The node can be on such a branch with the earlier one too, so that one has to be
+    /// below a momentum that stays ([`Runtime::newest_sure`]).
+    fn take_a_create_back(&mut self, now: i64) -> Result<bool, RuntimeError> {
+        let create = Publish::Create {
+            leg: own_leg(self.role()),
+        };
+        let Some(hash) = self.replaced_block(create.intent())? else {
+            return Ok(false);
+        };
+        let Some((height, _)) = self.newest_sure()? else {
+            return Ok(false);
+        };
+        let block = self.nodes.nom()?.account_block(&hash)?;
+        let taken = block.and_then(|block| block.confirmation);
+        if taken.is_none_or(|taken| taken.momentum_height > height) {
+            return Ok(false);
+        }
+        self.restore(create.intent(), hash, now)
+    }
+
     /// Record that the chain never took our Create of entry `id`, if that is so and can
     /// no longer change. Returns whether it is.
     ///
@@ -3065,11 +3099,7 @@ impl<T: Transport> Runtime<T> {
     /// hers back, and Bob may have to answer an Unlock of his. So then the agreed ones
     /// are enough in any case, as they are for the peer's.
     fn required(&self, leg: LegId, now: i64) -> Result<u64, RuntimeError> {
-        let own = match self.role() {
-            Role::Alice => LegId::Long,
-            Role::Bob => LegId::Short,
-        };
-        let waits = leg == own && now < entry_expiry(&self.terms, leg);
+        let waits = leg == own_leg(self.role()) && now < entry_expiry(&self.terms, leg);
         Ok(match waits && self.newest()?.slow.is_some() {
             true => u64::MAX,
             false => self.terms.confirmations(),

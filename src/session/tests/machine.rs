@@ -1151,7 +1151,7 @@ fn refused_sends_are_replaced_only_before_they_take_effect() {
 
 /// `session` has prepared `intent` at `now`, as the block `first`. Each block
 /// that was replaced can become the send again, until one of them is
-/// confirmed. No replacement takes the hash of an earlier block, so a hash
+/// confirmed, and that of a Create also then. No replacement takes the hash of an earlier block, so a hash
 /// names one block.
 pub(super) fn takes_replaced_blocks_back(session: &Session, intent: Intent, first: Hash, now: i64) {
     const SECOND: Hash = [0x71; 32];
@@ -1182,7 +1182,12 @@ pub(super) fn takes_replaced_blocks_back(session: &Session, intent: Intent, firs
         refuses(&session, replaced(intent, SECOND, hash), Fault::Conflict);
     }
     assert_eq!(session.apply(&confirmed(intent, now), now), Ok(true));
-    refuses(&session, restored(first), Fault::Conflict);
+    if !matches!(intent, Intent::CreateLong | Intent::CreateShort) {
+        return refuses(&session, restored(first), Fault::Conflict);
+    }
+    assert!(!watches(&session, SECOND));
+    assert_eq!(session.apply(&restored(first), now), Ok(true));
+    assert!(watches(&session, first));
 }
 
 #[test]
@@ -1223,13 +1228,31 @@ fn a_replaced_block_can_become_the_send_again() {
         Ok(true)
     );
 
-    // An entry has the hash of its Create. Once it was seen, no other
-    // Create is the send, for either role.
-    for (role, steps, leg, intent) in [
-        (Role::Alice, 3, LegId::Long, Intent::CreateLong),
-        (Role::Bob, 4, LegId::Short, Intent::CreateShort),
+    // An entry has the hash of its Create. If the chain has the earlier one after
+    // all, the entry of the later one was in a branch that is gone, and so was all that
+    // the party did with it, for either role.
+    for (role, steps, leg, intent, reclaim) in [
+        (
+            Role::Alice,
+            3,
+            LegId::Long,
+            Intent::CreateLong,
+            Intent::ReclaimLong,
+        ),
+        (
+            Role::Bob,
+            4,
+            LegId::Short,
+            Intent::CreateShort,
+            Intent::ReclaimShort,
+        ),
     ] {
         const OLD: Hash = [0x70; 32];
+        let from = agreement().reclaim_from(leg);
+        let watches = |session: &Session, id| {
+            let watch = W(Watch::Entry { leg, id });
+            session.actions().contains(&watch)
+        };
         let mut session = advanced(role, steps - 1);
         for event in [
             prepared(intent, OLD),
@@ -1238,10 +1261,26 @@ fn a_replaced_block_can_become_the_send_again() {
         ] {
             assert_eq!(session.apply(&event, T0), Ok(true), "{event:?}");
         }
-        assert_eq!(
-            session.apply(&restored(intent, OLD), T0),
-            Err(Fault::Conflict)
-        );
+        let mut reclaims = tick(&session, from);
+        for event in [prepared(reclaim, NEW), confirmed(reclaim, from)] {
+            assert_eq!(reclaims.apply(&event, from), Ok(true), "{event:?}");
+        }
+        for (mut session, now) in [(session, T0), (reclaims, from)] {
+            assert!(watches(&session, id(leg)));
+            assert_eq!(session.apply(&restored(intent, OLD), now), Ok(true));
+            assert!(watches(&session, OLD) && !watches(&session, id(leg)));
+            assert!(!publishes(&session, reclaim));
+            // It is a new entry, which has to show, and to be taken back.
+            let at = now.min(agreement().leg(leg).expiry - 1);
+            assert_eq!(session.apply(&confirmed(intent, at), now), Ok(true));
+            let live = Event::Entry {
+                leg,
+                id: OLD,
+                entry: Some(entry(leg, OLD)),
+            };
+            assert_eq!(session.apply(&live, now), Ok(true));
+            assert!(publishes(&tick(&session, from), reclaim));
+        }
     }
 
     // Each role restores only its own sends.
