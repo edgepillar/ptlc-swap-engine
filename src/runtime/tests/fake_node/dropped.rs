@@ -1037,6 +1037,44 @@ fn an_unlock_in_time_is_not_too_late_while_the_chain_grows_and_shrinks() {
     }
 }
 
+/// A momentum before the expiry held the block that she replaced, and her node says so.
+/// But one of its answers in the round fails. Whichever it is, she does not take her
+/// Unlock for too late.
+#[test]
+fn an_unlock_in_time_is_not_too_late_because_a_call_fails() {
+    for calls in 0..30 {
+        let mut agreement = bitcoin_agreement();
+        agreement.confirmations = 3;
+        let swap = Swap::new(agreement);
+        swap.node.lock().unwrap().depth = Some(3);
+        alice_may_unlock(&swap);
+        let mut alice = swap.start(Role::Alice).unwrap();
+        let expiry = swap.agreement.nom.expiry;
+        round(&swap, &mut alice, expiry - 150);
+        let mut first = forget_sends(&swap, Role::Alice).remove(0);
+        round(&swap, &mut alice, expiry - 140);
+        assert_eq!(forget(&swap), 1);
+        let late = swap.agreement.reclaim_from() + 20;
+        {
+            let mut node = swap.node.lock().unwrap();
+            node.now = late as u64;
+            first["confirmationDetail"] = json!({"numConfirmations": 4,
+                "momentumHeight": node.height() - 3, "momentumHash": node.momentum_hash(),
+                "momentumTimestamp": expiry - 1});
+            let hash = first["hash"].as_str().unwrap().to_owned();
+            node.blocks.insert(hash, first);
+            node.fails_after = Some(calls);
+        }
+        let _ = alice.round(late);
+        let notes = alice.take_notes().concat();
+        assert!(!notes.contains("too late for good"), "{calls}: {notes}");
+        swap.node.lock().unwrap().fails_after = None;
+        round(&swap, &mut alice, late + 10);
+        let sends = alice.journal.prepared_sends();
+        assert!(sends.last().unwrap().confirmed, "{calls}");
+    }
+}
+
 /// Bob first sees Alice's Unlock under fewer confirmations than agreed, in
 /// her account or among the blocks the contract received. He learns `t` from
 /// it and claims. A reorganization then drops it for good: it must not hold

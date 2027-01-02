@@ -320,14 +320,8 @@
   {
    "id": "RY54 the agreement's depth left out",
    "file": "src/runtime/reclaim.rs",
-   "old": "known.map_or(SETTLED, |(terms, _)| terms.confirmations().max(SETTLED))",
-   "new": "SETTLED"
-  },
-  {
-   "id": "RY55 a depth below the least",
-   "file": "src/runtime/reclaim.rs",
-   "old": "known.map_or(SETTLED, |(terms, _)| terms.confirmations().max(SETTLED))",
-   "new": "known.map_or(SETTLED, |(terms, _)| terms.confirmations())"
+   "old": "        agreed: known.map_or(1, |(terms, _)| terms.confirmations()),\n",
+   "new": "        agreed: 1,\n"
   },
   {
    "id": "RY56 the entry read after the account",
@@ -638,8 +632,8 @@
   {
    "id": "RY108 a node that is behind says that all is received",
    "file": "src/runtime/reclaim.rs",
-   "old": "        Some(_) => Err(RuntimeError::NomBehind.into()),\n        None if waits => Ok(Step::Waits),\n",
-   "new": "        _ if waits => Ok(Step::Waits),\n"
+   "old": "    match newest.lag(terms, now) {\n",
+   "new": "    match newest.lag(terms, now).filter(|_| waits) {\n"
   },
   {
    "id": "RY109 all received before the contract has come to an Unlock",
@@ -692,8 +686,8 @@
   {
    "id": "RY117 the agreement's depth left out of a receive by hand",
    "file": "src/runtime/reclaim.rs",
-   "old": "terms.map_or(SETTLED, |terms| terms.confirmations().max(SETTLED))",
-   "new": "SETTLED"
+   "old": "        agreed: terms.map_or(1, Terms::confirmations),\n",
+   "new": "        agreed: 1,\n"
   },
   {
    "id": "RY118 nothing to have while the contract carries a Reclaim out",
@@ -717,7 +711,7 @@
    "id": "RY121 nothing received at a clock that is ahead",
    "file": "src/runtime/reclaim.rs",
    "old": "    let (sends, more) = unreceived(node, &account.address, UNRECEIVED_PAGES)?;\n",
-   "new": "    if !nodes::is_recent(terms, head.timestamp as i64, now) {\n        return Err(RuntimeError::NomBehind.into());\n    }\n    let (sends, more) = unreceived(node, &account.address, UNRECEIVED_PAGES)?;\n"
+   "new": "    if newest.as_ref().is_ok_and(|head| head.lag(terms, now).is_some()) {\n        return Err(RuntimeError::NomBehind.into());\n    }\n    let (sends, more) = unreceived(node, &account.address, UNRECEIVED_PAGES)?;\n"
   },
   {
    "id": "RY122 a search before a Reclaim told as waiting",

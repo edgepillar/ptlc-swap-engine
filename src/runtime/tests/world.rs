@@ -927,13 +927,20 @@ impl World {
 
     /// How many seconds more than `confirm` it took until the party's Unlock had
     /// its confirmations, from when the first one went out. A long wait for a
-    /// momentum of a pillar that gets the party's blocks is bad luck.
+    /// momentum of a pillar that gets the party's blocks is bad luck. Once someone
+    /// else's copy of it has ended the entry, nothing depends on its own any more.
     fn late_unlock(&self, role: Role) -> i64 {
         let party = &self.parties[role as usize];
         let at = self.nom.called_at(&party.account, &crate::nom::abi::UNLOCK);
         let (Some(at), Some(out)) = (at, party.unlocked_at) else {
             return 0;
         };
+        let own = self.nom.longest().ledger.chain(&party.account).iter();
+        let id = own
+            .rev()
+            .find_map(|block| Some(abi::decode_unlock(&block.data)?.id));
+        let ended = id.and_then(|id| self.nom.unlocked_at(&id));
+        let at = ended.map_or(at, |ended| at.min(ended));
         // `confirm` leaves time for one trouble. Near a deadline there is no
         // more than one, but at other times one can follow the other.
         // As many confirmations as `confirm` is meant for, not all those that a

@@ -14,10 +14,10 @@
    "new": "                    if !deep_enough(create.as_ref(), required.div_ceil(2)) {\n"
   },
   {
-   "id": "WD2 an own Create that counts at half its depth",
+   "id": "WD2 an own Unlock or Reclaim that counts at once",
    "file": "src/runtime.rs",
-   "old": "                            Some(required) => confirmation.confirmations >= required,\n",
-   "new": "                            Some(required) => confirmation.confirmations >= required.div_ceil(2),\n"
+   "old": "            if taken.confirmations < agreed || !self.newest()?.settles(height, time, agreed) {\n",
+   "new": "            if taken.confirmations < 1 {\n"
   },
   {
    "id": "WD3 an end once a momentum has the payout",

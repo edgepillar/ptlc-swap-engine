@@ -512,6 +512,28 @@ fn a_bob_whose_copy_never_saw_his_entry_still_answers() {
     }
 }
 
+/// His node has shown Alice's Unlock, and is cut off since. He comes back with a copy
+/// that has not made his message yet, while the node is too far behind for him to tell
+/// anyone of his entry. But she has it, so he makes the message all the same: without it
+/// he could not read `t`. His answer goes to the pillars through a further node.
+#[test]
+fn a_bob_with_an_older_copy_answers_although_his_node_is_cut_off() {
+    let mut run = swap(false);
+    run.world.borrow_mut().plan.further[Role::Bob as usize] = true;
+    assert!(run.until(|run| run.noted(Role::Bob, "prepared CreateShort")));
+    let older = copy(&run, Role::Bob);
+    assert!(run.until(|run| run.noted(Role::Bob, "sent ShortFunded")));
+    bob_is_away(&mut run);
+    assert!(run.until(|run| run.noted(Role::Alice, "UnlockShort confirmed")));
+    from_now_on(&run, Fault::NodeCutOff(Role::Bob));
+    go_on_from(&mut run, Role::Bob, &older);
+    run.processes[1].next = run.world.borrow().now() + 8 * MINUTE;
+    run.go();
+    assert!(run.noted(Role::Bob, "prepared UnlockLong"));
+    let legs = run.legs(Role::Alice);
+    assert_eq!((legs.unlocked, legs.reclaimed, legs.open), (1, 0, 0));
+}
+
 /// Take the Create that `run` has named for the party's own, by hand.
 pub(super) fn adopts(run: &mut Run, role: Role) -> Result<(), AdoptError> {
     let last = &run.processes[role as usize].last;

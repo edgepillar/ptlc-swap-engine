@@ -686,6 +686,64 @@ fn a_swap_gets_through_pools_that_are_always_full() {
     }
 }
 
+/// No pillar gets what Alice sends, her Unlock or the receive of its payout, and she signs
+/// it again and again. The first time, that goes out at once. Each further one goes out
+/// in her last round before another moment: 8, 6 and 4 seconds after a momentum was due,
+/// and then 8 again. So she has to count them.
+#[test]
+fn each_further_block_goes_out_at_another_moment() {
+    // She looks every two seconds, and her round takes some time.
+    let rounds = [0..=3_600, 5_700..=9_400, 3_700..=7_400, 1_700..=5_400];
+    for what in ["prepared UnlockShort ", "receiving payout"] {
+        let mut run = quiet(2, 2_000);
+        assert!(run.until(|run| run.noted(Role::Alice, what)));
+        let (node, account) = {
+            let mut world = run.world.borrow_mut();
+            world.pass(500);
+            let alice = world.party(Role::Alice);
+            let (node, account) = (alice.node, alice.account);
+            // She follows the chain all the same: a node that is no pillar is a peer
+            // of hers, and does not pass her blocks on.
+            (0..world.plan.pillars).for_each(|pillar| world.nom.disconnect(node, pillar));
+            world.nom.forget_elsewhere(node, &account, 0);
+            (node, account)
+        };
+        let world = Rc::clone(&run.world);
+        let mut moments = Vec::new();
+        for turn in [0, 1, 2, 3, 1, 2, 3] {
+            let paid = world.borrow().nom.paid(node, &account);
+            assert!(run.until(|_| world.borrow().nom.paid(node, &account) != paid));
+            moments.push(world.borrow().now() % nom::SLOT);
+            let last = moments.last().unwrap();
+            assert!(rounds[turn].contains(last), "{what} {turn}: {moments:?}");
+        }
+    }
+}
+
+/// Bob never funds, and Alice takes her entry back. A branch can still take the receive of
+/// that away while only a few momentums are on top of it, and nobody receives it again
+/// once the process is gone. So she stays until it has six confirmations, or as many as
+/// agreed if that is more.
+#[test]
+fn what_a_reclaim_pays_back_is_deep_before_the_end() {
+    for confirmations in [2, 5, 8] {
+        let mut run = quiet(confirmations, 2_000);
+        assert!(run.until(|run| run.noted(Role::Alice, "CreateLong confirmed")));
+        run.processes[Role::Bob as usize].next = i64::MAX;
+        assert!(run.until(|run| run.processes[Role::Alice as usize].finished.is_some()));
+        let mut world = run.world.borrow_mut();
+        let alice = world.party(Role::Alice).account;
+        let last = world.nom.longest().ledger.chain(&alice).last().cloned();
+        assert!(last.unwrap().receives());
+        let depth = (world.nom.longest().time - world.nom.confirmed_at(&alice)) / 10 + 1;
+        let least = confirmations.max(6) as i64;
+        assert!(
+            (least..least + 3).contains(&depth),
+            "{confirmations}: {depth}"
+        );
+    }
+}
+
 /// After a branch has lost, a receive can wait in the party's own node alone.
 /// No other node has it, and this one does not offer it to them again. The
 /// party signs another one, which pays only a little more. While none of them

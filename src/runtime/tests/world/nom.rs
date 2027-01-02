@@ -52,7 +52,7 @@ use ptlc_crypto_core::nom_send::AccountBlock;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::contract::{CREATE_LOCKED, Call, Contract, Entry};
+use super::contract::{CREATE_LOCKED, Call, Contract, End, Entry};
 use crate::{
     nom::{
         Address, Hash, PTLC_CONTRACT, TokenStandard, ZNN,
@@ -1217,6 +1217,20 @@ impl Nom {
         Some(ledger.confirmed[&call.hash])
     }
 
+    /// At which height an Unlock ended the entry in the longest chain, whoever sent
+    /// it, if one did.
+    pub(super) fn unlocked_at(&self, id: &Hash) -> Option<u64> {
+        let is_unlocked = |at: &&Rc<Momentum>| {
+            let end = at.ledger.contract.ended.get(id);
+            end.is_some_and(|(_, end)| *end == End::Unlocked)
+        };
+        let mut at = Some(self.longest()).filter(is_unlocked)?;
+        while let Some(below) = self.momentums.get(&at.previous).filter(is_unlocked) {
+            at = below;
+        }
+        Some(at.height)
+    }
+
     /// The ledger of the longest chain without its newest momentums.
     pub(super) fn below(&self, momentums: usize) -> Rc<Ledger> {
         let mut at = self.longest();
@@ -2023,7 +2037,6 @@ fn a_branch_that_loses_takes_its_blocks_with_it() {
 /// contract receives it. A Create that comes too late is paid back.
 #[test]
 fn the_contract_goes_by_the_momentum_that_confirmed_a_call() {
-    use super::End;
     use bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
 
     let secret = SecretKey::from_slice(&[7; 32]).unwrap();

@@ -627,7 +627,7 @@ fn a_slow_branch_gives_no_unlock_up() {
 /// confirmed. Once his entry has expired, no chain can take that Create any more, and
 /// he waits for nothing. He goes by a chain that most pillars make, as it is at the
 /// same moment. The same holds if his journal has only the entry, and not if it has
-/// neither: then the Create goes out again.
+/// neither: then the Create goes out again, or he waits until his node takes it.
 #[test]
 fn a_create_that_the_chain_never_took_ends_the_leg() {
     let from = bitcoin_agreement().reclaim_from();
@@ -637,6 +637,7 @@ fn a_create_that_the_chain_never_took_ends_the_leg() {
         let id = swap.bob_creates(at);
         match there {
             "nothing but a sent Create" => {}
+            "a Create that the node refuses" => swap.node.lock().unwrap().refuses = true,
             "nothing but a seen entry" => swap.bob_has_seen_entry(id, at + 1),
             _ => swap.entry_is_live(id, at + 1, at + 1),
         }
@@ -653,7 +654,9 @@ fn a_create_that_the_chain_never_took_ends_the_leg() {
         let mut bob = swap.start(Role::Bob).unwrap();
         bob.assumes_final = false;
         slow(&swap.node, now, twelve_took);
-        let _ = bob.round(now);
+        let round = bob.round(now);
+        let is_wrong = matches!(round, Err(RuntimeError::Fault(_)));
+        assert!(!is_wrong, "{there}: {round:?}");
         let is_told = noted(&mut bob, "was only in a branch that the node has given up");
         let short = bob.session().summary().short;
         // The contract pays back one that goes out again, and that ends the leg too.
@@ -670,6 +673,7 @@ fn a_create_that_the_chain_never_took_ends_the_leg() {
         (from + 360, 120, "the entry", false),
         (from + 360, 120, "nothing but a seen entry", true),
         (from + 360, 120, "nothing but a sent Create", false),
+        (from + 360, 120, "a Create that the node refuses", false),
     ] {
         let given = is_over(now, twelve_took, there);
         assert_eq!(given, expected, "{} {twelve_took} {there}", now - from);

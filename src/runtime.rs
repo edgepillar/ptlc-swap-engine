@@ -517,6 +517,12 @@ fn reclaim_from(terms: &Terms, leg: LegId) -> i64 {
     }
 }
 
+/// Whether Alice can no longer unlock Bob's v1a entry, if the chain is at `time`. He
+/// then makes the message about it in any case ([`Runtime::may_invite_unlock`]).
+pub(crate) fn is_out_of_her_reach(terms: &Terms, time: i64) -> bool {
+    matches!(terms, Terms::V1a(agreement) if time >= agreement.reclaim_from(LegId::Short))
+}
+
 /// The watches among `actions` on the confirmation of our own Unlock or
 /// Reclaim of `leg`'s entry.
 pub(crate) fn own_confirmations(actions: &[Action], leg: LegId) -> Vec<Action> {
@@ -1885,9 +1891,8 @@ impl<T: Transport> Runtime<T> {
     /// right before it expired. By the chain's clock, since his own can be hours ahead.
     /// In v1b he needs nothing of the message, and it is of no use to her then.
     fn may_invite_unlock(&mut self, now: i64) -> bool {
-        let over = reclaim_from(&self.terms, LegId::Short);
-        let is_v1a = matches!(self.terms, Terms::V1a(_));
-        let is_over = is_v1a && self.newest().is_ok_and(|head| head.time >= over);
+        let newest = self.newest();
+        let is_over = newest.is_ok_and(|head| is_out_of_her_reach(&self.terms, head.time));
         if is_over || self.session().summary().short == LegEnd::Redeemed {
             return true;
         }

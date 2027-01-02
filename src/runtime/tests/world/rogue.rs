@@ -338,7 +338,8 @@ impl Rogue {
             let left = (until - now).max(0);
             // Alice may have to try her way into the chain before she unlocks.
             match step {
-                "tell" if waits => return until + rng.range(-240, -5),
+                // She still has to have the time for that after the entry has expired.
+                "tell" if waits => return until + rng.range(-600, -60),
                 "unlock" if waits => return until + rng.range(-60, -5),
                 "unlock" if self.ways.wrote && !rng.one_in(3) => {
                     return until + rng.range(-25, -1);
@@ -1283,12 +1284,13 @@ fn wrong(run: &Run, role: Role) -> Option<String> {
                 Role::Alice => end == LegEnd::Reclaimed,
                 Role::Bob => got && time.is_some_and(|time| time < early),
             };
-            // A claim that waits with a large child pays little for each byte and
-            // much in all. A refund that takes its place has to pay more than
-            // that, and an offer can be twice as much as one that was too little.
+            // A claim with a child pays much in all. It waits if the child is large and
+            // so pays little for each byte, or if it has come after the last block. A
+            // refund that takes its place has to pay more than that, and an offer can be
+            // twice as much as one that was too little.
             let outbids = role == Role::Alice
                 && run.rogue.as_ref().is_some_and(|rogue| {
-                    rogue.spend.is_some() && matches!(rogue.ways.cheap, Some(BadFee::Heavy))
+                    rogue.spend.is_some() && !matches!(rogue.ways.cheap, Some(BadFee::Agreed))
                 });
             let against = match outbids {
                 true => HEAVY_SAT + agreement.bitcoin.fee_sat,
@@ -1586,6 +1588,44 @@ fn copied_from_bob(confirmations: u64) -> Run {
     world.nom.calls(&stranger, (ZNN, 0), data, false);
     drop(world);
     run
+}
+
+/// The pillars get Bob's Unlock much later than `confirm` allows. That is late, but
+/// not if a copy that someone else sent has paid him by then.
+#[test]
+fn an_unlock_is_not_late_once_a_copy_has_ended_the_entry() {
+    for copied in [false, true] {
+        let mut run = v1a::quiet(2, 2_000);
+        assert!(run.until(|run| run.noted(Role::Bob, "prepared UnlockLong ")));
+        let mut world = run.world.borrow_mut();
+        let (bob, node) = {
+            let bob = world.party(Role::Bob);
+            (bob.account, bob.node)
+        };
+        let unlocks =
+            |block: &nom::Block| block.account == bob && abi::decode_unlock(&block.data).is_some();
+        let call = world.nom.finds_a_call(unlocks).unwrap();
+        let call = abi::decode_unlock(&call.data).unwrap();
+        for pillar in 0..3 {
+            world.nom.disconnect(node, pillar);
+        }
+        world.nom.forget_elsewhere(node, &bob, 0);
+        if copied {
+            let data = abi::proxy_unlock(&call.id, &bob, PointType::Bip340, &call.witness);
+            let stranger = stranger(&mut world);
+            let sent = world.nom.calls(&stranger, (ZNN, 0), data.unwrap(), false);
+            assert!(sent.is_some());
+        }
+        world.pass(1_000 * (v1a::CONFIRM + 100));
+        assert_eq!(world.nom.called_at(&bob, &abi::UNLOCK), None);
+        assert_eq!(world.nom.unlocked_at(&call.id).is_some(), copied);
+        for pillar in 0..3 {
+            world.nom.connect(node, pillar);
+        }
+        world.pass(60_000);
+        assert!(world.nom.called_at(&bob, &abi::UNLOCK).is_some());
+        assert_eq!(world.late_unlock(Role::Bob) > 0, !copied);
+    }
 }
 
 /// The payout of an Unlock that someone else sent is no payout of a send of
