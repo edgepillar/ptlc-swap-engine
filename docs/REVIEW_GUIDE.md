@@ -1,6 +1,6 @@
 # A guide for a reviewer
 
-The repository has about 77,000 lines, and more than half of them are tests. What decides over funds is far less. This page says where that is, in the order in which to read it, and what to ask of it.
+The repository has about 78,000 lines, and more than half of them are tests. What decides over funds is far less. This page says where that is, in the order in which to read it, and what to ask of it.
 
 No independent security reviewer has looked at the engine yet. In [issue 1](https://github.com/edgepillar/ptlc-swap-engine/issues/1), one reader checked an earlier prototype, at `1117067`. Almost all of its code has been replaced since. If you review a part, please say there which one, and at which commit.
 
@@ -15,6 +15,7 @@ Read `docs/PROTOCOL.md` first: what the parties send and publish in both profile
 | | `src/session/lock.rs`, about 70 lines | How the lock of a v1a entry is made from the funder's key and the agreement. Does an entry fit one agreement only, whatever the peer writes? This is newer than the rest, and only its author has looked at it so far. |
 | 3 | `src/bitcoin.rs`, `src/bitcoin/`, and the functions at the top of `src/session/v1b.rs` | The funding output, its claim and its refund. Can the peer take the output in another way than agreed? Does Alice sign anything but the one claim (`pre_sign_claim`)? |
 | 4 | `src/runtime.rs`: `round`, `execute`, `publish`, `publish_bitcoin`, `chain_objects`, `keeps_t_back`, and `src/runtime/time.rs`, which says what time it is for the session | The step from a decision to a send. Is each send journaled before it goes out? What does a wrong or lost answer of a node lead to? |
+| | `src/runtime/nodes.rs`: `Head` and its `settles`, and in `src/runtime.rs` `is_final`, `newest_sure`, `judge_lapse`, `was_never_made`, `take_a_create_back` | When a party goes by what its NoM node says: before it gives anything, for what ends a leg, and for what the chain does *not* have. Can a node on a branch that loses have it give something, or stop too early? Can the limits leave a party waiting for good? The reasons are in the assumptions of `docs/SAFETY.md`. This is new since #243. Agents that reviewed it found several faults, which are repaired, and no independent person has looked at it. |
 | 5 | `src/session/journal.rs`, `src/peer/envelope.rs`, `src/peer/call.rs`, `src/runtime/keystore.rs` | Can a crash lose a decision that is already out? Does a signature cover all that the receiver relies on? Can a nonce or a key be used twice? Can anybody but the peer have the messages read out with a call? |
 | 6 | `src/runtime/older.rs`, `adopt.rs`, `reclaim.rs`, `refund_by_hand` in `funding.rs`, and `repair` in `src/session/journal.rs` | What a party does with a directory that is old, damaged or lost. Can `run` go on from an old one without noticing? Can `adopt` take a Create that is not the session's, or have Alice unlock an entry when Bob cannot answer? Can one of these commands lose what another would have got back? |
 
