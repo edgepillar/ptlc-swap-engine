@@ -49,12 +49,12 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 19 | 4 | 19 | 0 | #148, #226 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
 | `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; when the next momentum is due, and that a further bid, its search and a replacement for a dropped block go by that, each with another aim; how long an urgent Unlock waits for one; the order of an Unlock and a Reclaim; what an Unlock can pay before a party commits | 130 | 122 | 130 | 0 | #156, #161, #187, #240, #245 |
-| `status` | What `ptlc-swap status` tells: which step comes next and by when, what is confirmed, the dates, whether a process holds the session and what it means if none does, and a loss | 33 | 29 | 33 | 0 | #168, #193, #227, #235, #236 |
+| `status` | What `ptlc-swap status` tells: which step comes next and by when, what is confirmed, the dates, whether a process holds the session and what it means if none does, and a loss | 33 | 29 | 33 | 0 | #168, #193, #227, #235, #236, #245 |
 | `relay` | Whether a party's Bitcoin claim or refund could enter its node's mempool, asked before the party commits: the node's floor and minimum, what a bump can lift and pay, and each way to a commitment | 20 | 19 | 20 | 0 | #171 |
 | `terms` | New terms that would trap a party, Alice's trial of her later steps before she funds, and which errors end a run with funds at stake | 9 | 9 | 9 | 0 | #174 |
 | `climb` | When a bump takes its next step and how large that is, also after a restart, with few blocks left and for an offer that the node refuses; how many blocks are left before a refund; what the wallet has to be able to do | 50 | 49 | 50 | 0 | #175, #177, #200 |
 | `funding` | Alice's funding: which coins it may spend, when the wallet gets them back, what took its place, a refund by hand and where it goes, and a dropped spend while the node has no index | 42 | 40 | 42 | 0 | #176, #177, #199, #236 |
-| `receive` | The receive of a payout: when it is signed again and what it pays then, until when the process stays for it or for a list of what waits, and what does not wait for it | 19 | 18 | 19 | 0 | #179, #181, #186, #188, #194 |
+| `receive` | The receive of a payout: when it is signed again and what it pays then, until when the process stays for it or for a list of what waits, and what does not wait for it | 19 | 18 | 19 | 0 | #179, #181, #186, #188, #194, #245 |
 | `trial` | Whether a block of Alice's got into the chain before she locks bitcoin and before she shows `t`, her trials, and what `run` says of a block that no momentum takes | 24 | 23 | 24 | 0 | #181, #200 |
 | `spread` | The further NoM nodes that get a party's blocks: what they get and when, a node on another chain, also with funds at stake, and one that is slow, does not answer, refuses or does not follow the chain; how what a node or a peer's card says is shown | 26 | 26 | 26 | 0 | #182, #192, #234 |
 | `world` | Whether random swaps of the simulated world, and nothing else, notice a broken engine | 14 | 5 | 14 | 0 | #184, #243 |
@@ -62,7 +62,7 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `seek` | Bob's search for an Unlock that his own node does not show: when he asks the further nodes and goes back, what counts of what they say, what he reads and until when, and whether a party has lost | 22 | 22 | 22 | 0 | #193, #194, #200, #245 |
 | `hang` | A node that takes every call and answers none: when one counts as such, for how long, and what it costs | 16 | 15 | 16 | 0 | #199 |
 | `recovery` | What a party does that has lost its newest session directory: the look for a lock that the journal does not know, finding what it has locked, taking an entry or the bitcoin back by hand, adopting a Create and not that of an older swap, receiving by hand what an Unlock has paid and when that is all, and the repair of a damaged journal | 124 | 94 | 124 | 0 | #221, #227, #230, #231, #232, #235 |
-| `time` | What time the session goes by when the party's clock is wrong, and a disk that is full | 25 | 21 | 25 | 0 | #221 |
+| `time` | What time the session goes by when the party's clock is wrong, and a disk that is full | 25 | 21 | 25 | 0 | #221, #245 |
 | `base` | What the other checks stand on: which files and directories count as private, the pinned certificate of a node, the addresses of a name, the scripts of the Bitcoin output, and both signatures of a claim | 41 | 33 | 41 | 0 | #222 |
 | `lock` | The lock of a v1a entry: what it is made of, which versions of an agreement begin and end a swap, and that an older copy knows its own | 13 | 13 | 13 | 0 | #225 |
 | | | 1304 | 1047 | 1291 | 13 | |
@@ -116,7 +116,7 @@ The whole sweep ran again after #243, which changed how a party judges its node'
 - `world` WD2 let a Create count at half its depth. That does no harm any more, since a party learns that the chain never took its Create. It is a fault of an Unlock or a Reclaim now.
 - `recovery` RY55 took away a least depth that the engine now has in one place for all. It is gone, and so is the second one. RY108 and RY121 no longer compiled, and are written anew.
 
-The next run had one more, `outbid` OB124. Only a test of swaps with full pools had noticed it, by luck, and the same went for OB123. Both have a party forget which block of a send it is at, so that it aims all of them at the same moment. A test asks for the moments now.
+The next run had one more, `outbid` OB124: a party that forgets which block of a send it is at, so that it aims each further one at the same moment before a momentum. Only the swaps with full pools had noticed it, by luck. So the two runs were searched for other mutants that nothing but random or crowded swaps had noticed. There were five, outside the two lists that ask for just that: `outbid` OB123, `receive` RC1 and RC18, `status` ST9, and `time` TM8. All six have a test of their own now.
 
 ## What is left
 

@@ -281,6 +281,25 @@ fn a_wrong_clock_gives_no_entry_away() {
     }
 }
 
+/// Bob never funds, and Alice's computer is off until long after the expiry of her
+/// entry. The session goes on from the time at which it stopped. But the chain says at
+/// once that her clock is right, and she takes the entry back then.
+#[test]
+fn a_party_that_was_off_goes_by_the_chain_again() {
+    let mut run = swap(false);
+    assert!(run.until(|run| run.noted(Role::Alice, "CreateLong confirmed")));
+    let Terms::V1a(agreement) = run.world.borrow().plan.terms.clone() else {
+        unreachable!()
+    };
+    let starts = 1_000 * (agreement.long.expiry + HOUR / 2);
+    run.processes[Role::Bob as usize].next = i64::MAX;
+    let alice = &mut run.processes[Role::Alice as usize];
+    (alice.runtime, alice.next) = (None, starts);
+    assert!(run.until(|run| run.noted(Role::Alice, "prepared ReclaimLong ")));
+    let waited = run.world.borrow().now() - starts;
+    assert!((0..10_000).contains(&waited), "{waited}");
+}
+
 /// Alice's clock is a day ahead when she says that she has funded, and that
 /// message is lost. Once the clock is right, it goes out again within a minute, and
 /// not only when the clock has caught up.

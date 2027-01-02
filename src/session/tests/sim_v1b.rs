@@ -52,6 +52,7 @@ use crate::{
         agreement::{BitcoinAgreement, BitcoinNetwork},
         journal::SessionJournal,
         message::Body,
+        status::{self, Bound},
         v1b,
     },
 };
@@ -1088,6 +1089,28 @@ fn a_prompt_v1b_schedule_settles() {
     assert_eq!(sim.summary(Role::Alice), settled);
     assert_eq!(sim.summary(Role::Bob), settled);
     assert!(sim.now < E, "settled at {}", sim.now);
+}
+
+/// On signet, Alice's refund can become valid two hours before its locktime. The status
+/// tells Bob that time for his claim, and no other, whenever he looks.
+#[test]
+fn a_signet_status_tells_when_the_refund_may_come() {
+    let agreement = signet_agreement();
+    let refund = i64::from(agreement.bitcoin.locktime) - 7_200;
+    let mut told: Vec<i64> = Vec::new();
+    for minutes in 0..60 {
+        let mut sim = V1bSim::of(agreement.clone(), T0, 7, ((60, 60), (0, 0)), 0, 2);
+        sim.run(T0 + 60 * minutes);
+        if let Some(journal) = &sim.bob.journal {
+            let times = status::times(journal.session(), journal.prepared_sends());
+            let claims = times
+                .iter()
+                .filter(|time| time.bound == Bound::BeforeRefund);
+            told.extend(claims.map(|time| time.at));
+        }
+    }
+    assert!(!told.is_empty());
+    assert!(told.iter().all(|at| *at == refund), "{told:?}");
 }
 
 /// A prompt schedule with `configure` applied.
