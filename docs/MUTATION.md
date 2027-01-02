@@ -48,7 +48,7 @@ The check does not say whether a test still notices each mutant. Only a new run 
 | `keystore` | The keystore: a key file's version and spelling, sealed and plain keystores, and the shortest passphrase | 6 | 4 | 6 | 0 | #144 |
 | `message` | The canonical form of each peer message body, which the envelope's signature covers, and each body's JSON spelling | 19 | 4 | 19 | 0 | #148, #226 |
 | `network` | The Bitcoin network an agreement names: signet's clock lead, the network of each party's address, and a node still downloading the chain | 12 | 11 | 12 | 0 | #152 |
-| `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; when the next momentum is due, and that a further bid, its search and a replacement for a dropped block go by that, each with another aim; how long an urgent Unlock waits for one; the order of an Unlock and a Reclaim; what an Unlock can pay before a party commits | 130 | 122 | 130 | 0 | #156, #161, #187, #240 |
+| `outbid` | What a send pays: the plasma of an Unlock, also when a search for its proof of work ends early, and the bid for a send that momentums pass over, with its arithmetic, its place in the account's chain, the momentum it acknowledges and the cases without a bid; when the next momentum is due, and that a further bid, its search and a replacement for a dropped block go by that, each with another aim; how long an urgent Unlock waits for one; the order of an Unlock and a Reclaim; what an Unlock can pay before a party commits | 130 | 122 | 130 | 0 | #156, #161, #187, #240, #245 |
 | `status` | What `ptlc-swap status` tells: which step comes next and by when, what is confirmed, the dates, whether a process holds the session and what it means if none does, and a loss | 33 | 29 | 33 | 0 | #168, #193, #227, #235, #236 |
 | `relay` | Whether a party's Bitcoin claim or refund could enter its node's mempool, asked before the party commits: the node's floor and minimum, what a bump can lift and pay, and each way to a commitment | 20 | 19 | 20 | 0 | #171 |
 | `terms` | New terms that would trap a party, Alice's trial of her later steps before she funds, and which errors end a run with funds at stake | 9 | 9 | 9 | 0 | #174 |
@@ -115,6 +115,8 @@ The whole sweep ran again after #243, which changed how a party judges its node'
 - `rogue` RP9 had hung on luck. A v1b Bob whose entry expires too early told Alice of it so late that she hardly ever unlocked at all. He tells her earlier now.
 - `world` WD2 let a Create count at half its depth. That does no harm any more, since a party learns that the chain never took its Create. It is a fault of an Unlock or a Reclaim now.
 - `recovery` RY55 took away a least depth that the engine now has in one place for all. It is gone, and so is the second one. RY108 and RY121 no longer compiled, and are written anew.
+
+The next run had one more, `outbid` OB124. Only a test of swaps with full pools had noticed it, by luck, and the same went for OB123. Both have a party forget which block of a send it is at, so that it aims all of them at the same moment. A test asks for the moments now.
 
 ## What is left
 

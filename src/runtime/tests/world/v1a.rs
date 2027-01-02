@@ -686,6 +686,40 @@ fn a_swap_gets_through_pools_that_are_always_full() {
     }
 }
 
+/// No pillar gets Alice's Unlock, and she signs it again and again. The first time, that
+/// goes out at once. Each further one goes out in her last round before another moment:
+/// 8, 6 and 4 seconds after a momentum was due, and then 8 again. So she has to count
+/// them.
+#[test]
+fn each_further_unlock_goes_out_at_another_moment() {
+    let mut run = quiet(2, 2_000);
+    assert!(run.until(|run| run.noted(Role::Alice, "prepared UnlockShort ")));
+    let (node, account) = {
+        let mut world = run.world.borrow_mut();
+        let (node, account) = {
+            let alice = world.party(Role::Alice);
+            (alice.node, alice.account)
+        };
+        // She follows the chain all the same: a node that is no pillar is a peer of
+        // hers, and does not pass her blocks on.
+        (0..world.plan.pillars).for_each(|pillar| world.nom.disconnect(node, pillar));
+        world.nom.forget_elsewhere(node, &account, 0);
+        (node, account)
+    };
+    let world = Rc::clone(&run.world);
+    let mut moments = Vec::new();
+    // She looks every two seconds, and then needs some time.
+    let rounds = [0..=2_700, 5_700..=8_400, 3_700..=6_400, 1_700..=4_400];
+    for turn in [0, 1, 2, 3, 1, 2, 3] {
+        let paid = world.borrow().nom.paid(node, &account);
+        assert!(run.until(|_| world.borrow().nom.paid(node, &account) != paid));
+        let at = world.borrow_mut().party(Role::Alice).published_at;
+        moments.push(at % nom::SLOT);
+        let last = moments.last().unwrap();
+        assert!(rounds[turn].contains(last), "{turn}: {moments:?}");
+    }
+}
+
 /// After a branch has lost, a receive can wait in the party's own node alone.
 /// No other node has it, and this one does not offer it to them again. The
 /// party signs another one, which pays only a little more. While none of them
