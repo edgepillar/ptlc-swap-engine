@@ -7,8 +7,11 @@
 # A node can start without finding another one. It then answers, and may stay
 # where it began, which test/devnet/up.sh does not see. So all nodes have to have
 # the same third momentum. If they do not after two minutes, everything starts
-# again, twice at most. Builds the image first if it is missing. Ends the devnet
-# that ran before.
+# again, twice at most. The same goes for an up.sh that fails. A node can find
+# its port taken, for example: Docker's name server listens inside each
+# container, on a port that the system picks. What the nodes said last is shown
+# before each new start.
+# Builds the image first if it is missing. Ends the devnet that ran before.
 set -eu
 
 : "${GO_ZENON:?set GO_ZENON to a checkout of the branch dev-0.0.x of go-zenon}"
@@ -45,15 +48,23 @@ joined() {
   return 1
 }
 
+# What each node said last. The next start removes it with the containers.
+last_words() {
+  for node in $NODES; do
+    echo "== the last lines of $node"
+    docker logs --tail 10 "znnd-devnet-$node" 2>&1 || true
+  done >&2
+}
+
 if ! docker image inspect go-zenon-devnet-fast:latest >/dev/null 2>&1; then
   (cd "$GO_ZENON" && FAST=1 test/devnet/build-image.sh)
 fi
 start=1
 while :; do
-  (cd "$GO_ZENON" && test/devnet/up.sh fast >/dev/null)
-  if joined; then
+  if (cd "$GO_ZENON" && test/devnet/up.sh fast >/dev/null) && joined; then
     exit 0
   fi
+  last_words
   if [ "$start" -ge "$STARTS" ]; then
     exit 1
   fi
